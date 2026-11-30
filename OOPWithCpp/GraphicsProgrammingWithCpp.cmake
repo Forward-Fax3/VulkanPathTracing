@@ -19,6 +19,7 @@ set(GraphicsProgrammingWithCppIncludeDirs
         ${CMAKE_CURRENT_SOURCE_DIR}/OOPWithCpp/3rdParty/Projects/git/SDL/include
         ${CMAKE_CURRENT_SOURCE_DIR}/OOPWithCpp/3rdParty/Projects/git/assimp/include
         ${CMAKE_CURRENT_SOURCE_DIR}/OOPWithCpp/3rdParty/Projects/git/NRD/Include
+        ${CMAKE_CURRENT_SOURCE_DIR}/OOPWithCpp/3rdParty/Projects/git/RTXDI/Include
         ${CMAKE_CURRENT_SOURCE_DIR}/OOPWithCpp/3rdParty/Projects/git/ImGui
         ${CMAKE_CURRENT_SOURCE_DIR}/OOPWithCpp/3rdParty/Projects/Src/TinyGLTF
         ${CMAKE_CURRENT_SOURCE_DIR}/OOPWithCpp/3rdParty/HeaderOnly/git/GLM
@@ -69,6 +70,7 @@ foreach (TargetArch SSE4_2 AVX2 AVX512)
             Assimp_${TargetArch}
             NRD_${TargetArch}
             TinyGLTF_${TargetArch}
+            RTXDI_${TargetArch}
             ${Vulkan_LIBRARIES}
             ${Polly_LINK_FLAGS}
             ${TargetLinks}

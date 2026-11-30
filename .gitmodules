@@ -20,3 +20,6 @@
 [submodule "OOPWithCpp/3rdParty/Projects/git/NRD"]
 	path = OOPWithCpp/3rdParty/Projects/git/NRD
 	url = https://github.com/NVIDIA-RTX/NRD.git
+[submodule "OOPWithCpp/3rdParty/Projects/git/RTXDI"]
+	path = OOPWithCpp/3rdParty/Projects/git/RTXDI
+	url = https://github.com/NVIDIA-RTX/RTXDI-Library.git
