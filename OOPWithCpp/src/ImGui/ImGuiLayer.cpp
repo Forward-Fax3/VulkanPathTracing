@@ -29,6 +29,7 @@ namespace OWC
 		io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 		//io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
 
+		io.Fonts->AddFontDefaultVector();
 		const Vec2f32 windowPixelSize(Application::GetInstance().GetPixelSize());
 		io.DisplaySize = ImVec2(windowPixelSize.x, windowPixelSize.y);
 
