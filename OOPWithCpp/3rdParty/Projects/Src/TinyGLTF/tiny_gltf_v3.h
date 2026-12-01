@@ -1,5 +1,5 @@
 /*
- * tiny_gltf_v3.h - Header-only C glTF 2.0 loader and writer (v3)
+ * tiny_gltf_v3.h - C-first glTF 2.0 loader and writer API (v3)
  *
  * The MIT License (MIT)
  * Copyright (c) 2026 - Present: Syoyo Fujita
@@ -27,7 +27,7 @@
  * Version: v3.0.0-alpha
  *
  * Ground-up C-centric API rewrite of tinygltf.
- * Uses tinygltf_json.h as the sole JSON backend.
+ * The default runtime implementation lives in tiny_gltf_v3.c.
  *
  * Key differences from v2:
  *   - Pure C POD structs (no STL containers in public API)
@@ -37,6 +37,37 @@
  *   - Streaming parse/write via callbacks
  *   - No RTTI, no exceptions required
  *   - C++20 coroutine facade (optional)
+ *
+ * Security considerations (read before processing untrusted glTF):
+ *
+ *   1. External URI loading. When TINYGLTF3_ENABLE_FS is defined and no custom
+ *      tg3_fs_callbacks are supplied, the parser opens external buffer/image
+ *      URIs through the libc default fopen(). The parser rejects URIs that
+ *      contain '..' segments, leading '/' or '\\', Windows drive prefixes
+ *      (e.g. "C:"), or NUL bytes — but it does NOT chroot or canonicalize the
+ *      result. Production callers SHOULD provide a tg3_fs_callbacks with a
+ *      read_file callback that confines reads to a known directory (e.g. via
+ *      openat(AT_FDCWD, path, O_NOFOLLOW) plus a realpath() prefix check) when
+ *      the input glTF is attacker-controlled.
+ *
+ *   2. Index validation. Many glTF fields are integer indices into model
+ *      arrays (accessor.bufferView, primitive.material, scene.nodes[], etc.).
+ *      With opts.validate_indices = 1 (the default) the parser rejects every
+ *      out-of-range index after the structural parse and returns
+ *      TG3_ERR_INVALID_INDEX. Set opts.validate_indices = 0 only when you
+ *      need to round-trip raw or extension data and have your own validator.
+ *
+ *   3. Image decoding. The parser does not decode image bytes by default.
+ *      Set opts.images_as_is = 1 (already the safe default for untrusted
+ *      input) to skip any decoder and store raw bytes only.
+ *
+ *   4. Memory budget. The arena is capped at TINYGLTF3_MAX_MEMORY_BYTES
+ *      (1 GB by default; configurable per-parse via tg3_memory_config).
+ *      The parser returns TG3_ERR_OUT_OF_MEMORY rather than overcommitting.
+ *
+ *   5. Error message lifetime. Error strings on tg3_error_stack are
+ *      arena-allocated and remain valid until tg3_model_free() is called.
+ *      Read or copy them BEFORE freeing the model.
  */
 
 #ifndef TINY_GLTF_V3_H_
@@ -46,7 +77,7 @@
  * Section 2: Configuration Macros
  * ====================================================================== */
 
-/* Build mode: define in ONE C++ translation unit (.cpp) */
+/* Legacy single-translation-unit build mode: define in ONE C or C++ file */
 /* #define TINYGLTF3_IMPLEMENTATION */
 
 /* Opt-in features (OFF by default) */
@@ -85,8 +116,12 @@
 
 /* Assert override */
 #ifndef TINYGLTF3_ASSERT
+#ifndef TINYGLTF3_NO_STDLIB
 #include <assert.h>
 #define TINYGLTF3_ASSERT(x) assert(x)
+#else
+#define TINYGLTF3_ASSERT(x) ((void)(x))
+#endif
 #endif
 
 /* ======================================================================
@@ -96,8 +131,34 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdarg.h>
+#ifndef TINYGLTF3_NO_STDLIB
 #include <string.h>
 #include <stdlib.h>
+#endif
+
+#ifndef TINYGLTF3_MALLOC
+#ifndef TINYGLTF3_NO_STDLIB
+#define TINYGLTF3_MALLOC(sz) malloc(sz)
+#else
+#define TINYGLTF3_MALLOC(sz) NULL
+#endif
+#endif
+
+#ifndef TINYGLTF3_REALLOC
+#ifndef TINYGLTF3_NO_STDLIB
+#define TINYGLTF3_REALLOC(ptr, sz) realloc((ptr), (sz))
+#else
+#define TINYGLTF3_REALLOC(ptr, sz) NULL
+#endif
+#endif
+
+#ifndef TINYGLTF3_FREE
+#ifndef TINYGLTF3_NO_STDLIB
+#define TINYGLTF3_FREE(ptr) free(ptr)
+#else
+#define TINYGLTF3_FREE(ptr) ((void)(ptr))
+#endif
+#endif
 
 /* ======================================================================
  * Section 4: Constants and Enums
@@ -174,6 +235,24 @@ extern "C" {
 /* Sentinel for absent index */
 #define TG3_INDEX_NONE (-1)
 
+/* ----------------------------------------------------------------------
+ * glTF 2.1 support  [TG3_GLTF21_UNSTABLE]
+ *
+ * glTF 2.1 is NOT a ratified Khronos specification. Everything marked
+ * TG3_GLTF21_UNSTABLE (GLB container version 3 with 64-bit lengths,
+ * `id`, `files`, `thumbnails`, the promoted-extension names below,
+ * write_glb_64bit) follows a draft and may change incompatibly in any
+ * release without a version bump. Reading a GLB v3 container pushes a
+ * TG3_SEVERITY_WARNING.
+ * ---------------------------------------------------------------------- */
+#define TG3_GLTF21_UNSTABLE 1
+
+/* glTF 2.1 promoted extension names [TG3_GLTF21_UNSTABLE] */
+#define TG3_EXT_TEXTURE_WEBP "EXT_texture_webp"
+#define TG3_EXT_MATERIALS_EMISSIVE_STRENGTH "KHR_materials_emissive_strength"
+#define TG3_EXT_MESH_QUANTIZATION "KHR_mesh_quantization"
+#define TG3_EXT_NODE_VISIBILITY "KHR_node_visibility"
+
 /* Section check flags */
 #define TG3_NO_REQUIRE       0x00
 #define TG3_REQUIRE_VERSION  0x01
@@ -185,7 +264,16 @@ extern "C" {
 #define TG3_REQUIRE_BUFFER_VIEWS 0x40
 #define TG3_REQUIRE_ALL          0x7f
 
-/* Parse strictness */
+/* Parse strictness.
+ *
+ * Spec-conformance rules (enum values, value ranges, required non-empty
+ * arrays, ...; see formal/GlTF/Validate.lean for the normative list) are
+ * reported as TG3_SEVERITY_WARNING under TG3_PERMISSIVE (the default) and as
+ * TG3_SEVERITY_ERROR (parse fails) under TG3_STRICT.
+ *
+ * Memory-safety rules (out-of-range indices and byte ranges, unknown
+ * component types) are always errors, independent of strictness; they can
+ * only be disabled through validate_indices / validate_ranges. */
 typedef enum tg3_strictness {
     TG3_PERMISSIVE = 0,
     TG3_STRICT     = 1
@@ -369,6 +457,7 @@ typedef struct tg3_extras_ext {
     uint32_t             extensions_count;
     tg3_str              extras_json;      /* Raw JSON if store_original_json */
     tg3_str              extensions_json;
+    tg3_str              id;               /* glTF 2.1 unique id (optional) [TG3_GLTF21_UNSTABLE] */
 } tg3_extras_ext;
 
 /* ======================================================================
@@ -387,6 +476,7 @@ typedef struct tg3_asset {
 /* --- Buffer --- */
 typedef struct tg3_buffer {
     tg3_str       name;
+    uint64_t      byte_length;  /* Declared buffer.byteLength */
     tg3_span_u8   data;
     tg3_str       uri;
     tg3_extras_ext ext;
@@ -669,6 +759,13 @@ typedef struct tg3_light {
     tg3_extras_ext ext;
 } tg3_light;
 
+/* --- File (glTF 2.1 unified file reference) [TG3_GLTF21_UNSTABLE] --- */
+typedef struct tg3_file {
+    tg3_str  uri;
+    tg3_str  mime_type;
+    tg3_extras_ext ext;
+} tg3_file;
+
 /* --- Audio (KHR_audio) --- */
 typedef struct tg3_audio_source {
     tg3_str        name;
@@ -726,6 +823,10 @@ typedef struct tg3_model {
     const tg3_light         *lights;         uint32_t lights_count;
     const tg3_audio_emitter *audio_emitters; uint32_t audio_emitters_count;
     const tg3_audio_source  *audio_sources;  uint32_t audio_sources_count;
+    const tg3_file          *files;          uint32_t files_count;
+
+    /* glTF 2.1 thumbnails (image indices) [TG3_GLTF21_UNSTABLE] */
+    const int32_t           *thumbnails;     uint32_t thumbnails_count;
 
     int32_t    default_scene;
     const tg3_str *extensions_used;      uint32_t extensions_used_count;
@@ -910,16 +1011,31 @@ typedef struct tg3_parse_options {
     int32_t  images_as_is;              /* 1 = don't decode images */
     int32_t  preserve_image_channels;   /* 1 = keep original channels */
     int32_t  store_original_json;       /* 1 = store raw JSON strings */
+    int32_t  skip_extras_values;        /* 1 = skip materializing extras and
+                                        *     unknown extension value trees */
+    int32_t  borrow_input_buffers;      /* 1 = GLB BIN buffer spans may point
+                                        *     into caller-owned input data */
     int32_t  parse_float32;            /* 1 = parse JSON floats as float32 for speed
                                         *     (breaks strict double-precision conformance
                                         *      but sufficient for glTF data which is
                                         *      typically single-precision anyway) */
+    int32_t  validate_indices;          /* 1 = reject out-of-range index fields
+                                        *     after parse so naive consumers cannot
+                                        *     dereference attacker-controlled indices.
+                                        *     Default: 1. Set to 0 to skip (raw mode). */
+    int32_t  validate_ranges;           /* 1 = reject out-of-range byte ranges
+                                         *     (buffer/bufferView/accessor/sparse)
+                                         *     and invalid component types.
+                                         *     Default: 1. Set to 0 only when the
+                                         *     caller performs its own checks. */
     uint64_t max_external_file_size;    /* 0 = no limit */
 } tg3_parse_options;
 
 typedef struct tg3_write_options {
     int32_t          pretty_print;     /* 1 = indented JSON */
     int32_t          write_binary;     /* 1 = GLB format */
+    int32_t          write_glb_64bit;  /* 1 = emit GLB container v3 with 64-bit
+                                        *     lengths (glTF 2.1) [TG3_GLTF21_UNSTABLE] */
     int32_t          embed_images;     /* 1 = embed as data URIs */
     int32_t          embed_buffers;    /* 1 = embed as data URIs */
     int32_t          serialize_defaults; /* 1 = write default values */
@@ -1031,6 +1147,22 @@ TINYGLTF3_API int32_t tg3_accessor_byte_stride(const tg3_accessor *accessor,
 
 /* Check if a string is a data URI */
 TINYGLTF3_API int32_t tg3_is_data_uri(const char *uri, uint32_t len);
+
+/* Validate an already-parsed (or hand-built) model.
+ * Runs the same checks as tg3_parse: memory-safety rules (indices, byte
+ * ranges, component types) are always errors; spec-conformance rules are
+ * warnings under TG3_PERMISSIVE and errors under TG3_STRICT.
+ * Diagnostics are appended to `errors` (may be NULL). Returns TG3_OK when
+ * no error-severity diagnostic was produced, otherwise the code of the first
+ * failing rule class (TG3_ERR_INVALID_INDEX, TG3_ERR_INVALID_ACCESSOR,
+ * TG3_ERR_INVALID_VALUE). Messages are stored in the model's arena, so the
+ * error stack must not outlive the model when model->arena_ is non-NULL. */
+TINYGLTF3_API tg3_error_code tg3_validate(const tg3_model *model,
+                                          tg3_strictness strictness,
+                                          tg3_error_stack *errors);
+
+/* Check if a glTF version string is supported ("2.0" .. "2.9") */
+TINYGLTF3_API int32_t tg3_gltf_version_supported(const char *version, uint32_t len);
 
 /* tg3_str helpers */
 TINYGLTF3_API int32_t tg3_str_equals(tg3_str a, tg3_str b);
@@ -1219,6 +1351,11 @@ ParseGenerator tg3_parse_coro(
  * ====================================================================== */
 
 #ifdef TINYGLTF3_IMPLEMENTATION
+#define TINYGLTF3_SOURCE_INCLUDED_FROM_HEADER 1
+#include "tiny_gltf_v3.c"
+#undef TINYGLTF3_SOURCE_INCLUDED_FROM_HEADER
+
+#if 0
 
 #if !defined(__cplusplus)
 #error "TINYGLTF3_IMPLEMENTATION requires a C++ translation unit (compile as .cpp)"
@@ -4431,6 +4568,7 @@ TINYGLTF3_API void tg3_writer_destroy(tg3_writer *w) {
     delete w;
 }
 
+#endif /* legacy header-only v3 implementation */
 #endif /* TINYGLTF3_IMPLEMENTATION */
 
 #endif /* TINY_GLTF_V3_H_ */
