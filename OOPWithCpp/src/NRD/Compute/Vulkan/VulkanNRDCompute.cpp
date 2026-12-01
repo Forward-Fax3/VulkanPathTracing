@@ -73,11 +73,9 @@ namespace OWC::Compute
             .setDstAccessMask(vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderSampledRead | vk::AccessFlagBits2::eShaderStorageWrite);
         const auto barrierDependency = vk::DependencyInfo().setMemoryBarriers(computeToComputeBarrier);
 
-        bool firstDispatch = true;
         for (const auto& dispatch : dispatchDescs)
         {
-            if (!std::exchange(firstDispatch, false))
-                cmdBuf.pipelineBarrier2(barrierDependency);
+            cmdBuf.pipelineBarrier2(barrierDependency);
 
             const auto pipeline = vulkanShader->GetPipeline(dispatch);
 

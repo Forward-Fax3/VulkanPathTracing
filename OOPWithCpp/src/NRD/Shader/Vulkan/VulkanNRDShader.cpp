@@ -10,7 +10,7 @@
 namespace OWC::Graphics
 {
     VulkanNRDShader::VulkanNRDShader(const nrd::InstanceDesc& instanceDesc)
-        : m_ConstBufferSetIndex(instanceDesc.constantBufferAndSamplersSpaceIndex)
+        : m_ResourcesSetIndex(instanceDesc.resourcesSpaceIndex), m_ConstBufferSetIndex(instanceDesc.constantBufferAndSamplersSpaceIndex)
     {
         if (instanceDesc.resourcesSpaceIndex >= 2 || instanceDesc.constantBufferAndSamplersSpaceIndex >= 2 || instanceDesc.resourcesSpaceIndex == instanceDesc.constantBufferAndSamplersSpaceIndex)
             Log<LogLevel::Critical>("Invalid resources space index for VulkanNRDShader.");
@@ -87,10 +87,7 @@ namespace OWC::Graphics
             const auto& pipeline = instanceDesc.pipelines[i];
 
             if (!pipeline.computeShaderSPIRV.bytecode || pipeline.computeShaderSPIRV.size == 0 || pipeline.computeShaderSPIRV.size % 4 != 0)
-            {
-                Log<LogLevel::Error>("NRD pipeline {} has no/invalid SPIR-V", i);
-                continue;
-            }
+                Log<LogLevel::Critical>("NRD pipeline {} has no/invalid SPIR-V", i);
 
             using spirvPtrType = decltype(vk::ShaderModuleCreateInfo::pCode);
             using spirvPtrSizeType = decltype(vk::ShaderModuleCreateInfo::codeSize);

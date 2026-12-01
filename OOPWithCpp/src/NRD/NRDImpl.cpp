@@ -39,8 +39,19 @@ namespace OWC
         }
     }
 
+    // Defaults that match what RayTracing.slang produces
+    static nrd::RelaxSettings DefaultRelaxSettings() noexcept
+    {
+        nrd::RelaxSettings settings{};
+        settings.enableAntiFirefly = true;
+        settings.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;
+        settings.minMaterialForDiffuse = 0.0f;
+        settings.minMaterialForSpecular = 1.0f;
+        return settings;
+    }
+
     NRDImpl::NRDImpl(const Vec2u32 resolution, const bool enableSIGMA)
-        : m_Resolution(resolution), m_EnabledSIGMA(enableSIGMA)
+        : m_RelaxSettings(DefaultRelaxSettings()), m_Resolution(resolution), m_EnabledSIGMA(enableSIGMA)
     {
         RecreateInstance();
     }
@@ -204,8 +215,7 @@ namespace OWC
 
             if (ImGui::Button("Reset To Defaults"))
             {
-                m_RelaxSettings = {};
-                m_RelaxSettings.enableAntiFirefly = true;
+                m_RelaxSettings = DefaultRelaxSettings();
                 m_RelaxAccumulationTime = {};
                 relaxChanged = true;
             }
@@ -319,7 +329,6 @@ namespace OWC
             m_TransientTextures.emplace_back(TextureImage::CreateStorageImage(scaledResolution.x, scaledResolution.y, ConvertNRDFormatToFormat(format), AccessMask::ShaderRead | AccessMask::ShaderWrite, StageMask::ComputeShader, ImageLayout::General));
         }
 
-        m_RelaxSettings.enableAntiFirefly = true;
         nrd::SetDenoiserSettings(*m_Instance, static_cast<nrd::Identifier>(nrd::Denoiser::RELAX_DIFFUSE_SPECULAR), &m_RelaxSettings);
         if (m_EnabledSIGMA)
             nrd::SetDenoiserSettings(*m_Instance, static_cast<nrd::Identifier>(nrd::Denoiser::SIGMA_SHADOW), &m_SigmaSettings);

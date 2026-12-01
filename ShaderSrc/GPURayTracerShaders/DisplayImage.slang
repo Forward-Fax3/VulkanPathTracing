@@ -148,7 +148,7 @@ float3 PanelToDisplay(uint idx, float2 panelUv)
 	{
 		switch (idx)
 		{
-			case 6:  return SceneToDisplay(shadow.Sample(panelUv));
+			case 6:  return SceneToDisplay(sigmaLight.Sample(panelUv).rgb);
 			case 9:  return OverlayToDisplay(float3(NoisyShadow(panelUv)));
 			case 10: return OverlayToDisplay(float3(DenoisedShadow(panelUv)));
 			default: break;

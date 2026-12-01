@@ -170,7 +170,7 @@ float3 DiffuseReflection(float3 normal, float3 tangent, float3 bitangent, inout 
     // Cosine-weighted hemisphere sampling: generate a random direction
     // centered around the normal with PDF = cos(theta) / pi.
     const float theta = 2.0 * pi * Rand(rngState); // Random in [0, 2pi]
-    const float u = Rand(rngState);                 // Random in [0, 1]
+    const float u = Rand(rngState);                // Random in [0, 1]
     const float r = sqrt(u);
     const float x = r * cos(theta);
     const float y = r * sin(theta);
@@ -545,7 +545,6 @@ void RayGenShader()
         payload.newOrigin = cameraOrigin;
         payload.newDirection = cameraDirection;
 
-        // NRD wants the length of the 1st bounce only (primary hit -> next hit), never the summed path length
         float firstBounceHitT = 0.0f; // 0 = "no data" for NRD
         uint bounce = 0;
 
@@ -581,14 +580,12 @@ void RayGenShader()
 
         randVal = payload.randSeed;
 
-        // Radiance already includes 1 / lobe probability, so it is averaged over ALL paths below
         if (NRD_IsValidRadiance(payload.diffRadiance) && NRD_IsValidRadiance(payload.specRadiance))
         {
             diffRadiance += payload.diffRadiance;
             specRadiance += payload.specRadiance;
         }
 
-        // Hit distances are not probability-weighted: average them only over paths of that lobe
         if ((payload.flags & PATH_FLAG_DIFFUSE) != 0)
         {
             if (firstBounceHitT > 0.0f)
@@ -598,7 +595,7 @@ void RayGenShader()
             }
         }
         else
-            NRD_FrontEnd_SpecHitDistAveraging_Add(specHitDist, firstBounceHitT); // ignores 0
+            NRD_FrontEnd_SpecHitDistAveraging_Add(specHitDist, firstBounceHitT);
     }
 
     const float invPathNum = 1.0f / float(max(PC.numberOfSamples, 1u));
@@ -607,8 +604,6 @@ void RayGenShader()
     diffHitDist = diffHitDistNum != 0 ? diffHitDist / float(diffHitDistNum) : 0.0f;
     NRD_FrontEnd_SpecHitDistAveraging_End(specHitDist);
 
-    // RELAX takes the raw hit distance. For REBLUR later: normalise each path's hitT with
-    // REBLUR_FrontEnd_GetNormHitDist(...) before accumulating and pack with REBLUR_FrontEnd_PackRadianceAndNormHitDist.
     gOutDiffRadianceHitDist[pixel] = RELAX_FrontEnd_PackRadianceAndHitDist(diffRadiance, diffHitDist, true);
     gOutSpecRadianceHitDist[pixel] = RELAX_FrontEnd_PackRadianceAndHitDist(specRadiance, specHitDist, true);
 }
@@ -622,24 +617,23 @@ void MissShader(inout RayPayload payload)
     float t = 0.5f * (rayDirection.y + 1.0f);
     const float3 sky = (1.0f - t) + t * float3(0.5f, 0.7f, 1.0f) * scale;
 
-    // A bounce ray that escapes counts as "very far away" for NRD
     payload.hitT = NRD_FP16_MAX;
 
     if (payload.depth == PC.numberOfBounces)
     {
-        // Primary miss: nothing to denoise. viewZ beyond CommonSettings::denoisingRange makes NRD skip the
-        // pixel, and the sky goes straight into the emission buffer.
         if ((payload.flags & PATH_FLAG_WRITE_GUIDES) != 0)
         {
             const uint2 pixel = DispatchRaysIndex().xy;
             const float viewDirZ = mul(float4(rayDirection, 0.0f), PerFrameData.worldToView).z;
 
-            gOutViewZ[pixel] = (viewDirZ < 0.0f ? -1.0f : 1.0f) * NRD_INF; // guides must not contain INF/NaN
+            gOutViewZ[pixel] = (viewDirZ < 0.0f ? -1.0f : 1.0f) * NRD_INF;
             gOutMotion[pixel] = float4(0.0f);
             gOutNormalRoughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness(-rayDirection, 1.0f, MATERIAL_ID_DEFAULT);
             gOutDiffFactor[pixel] = float4(1.0f);
             gOutSpecFactor[pixel] = float4(1.0f);
             gOutEmission[pixel] = float4(sky, 0.0f);
+            gOutPenumbra[pixel] = NRD_FP16_MAX;
+            gOutSigmaLight[pixel] = float4(0.0f);
         }
     }
     else
@@ -864,22 +858,11 @@ void ClosestHitShader(inout RayPayload payload, in BuiltInTriangleIntersectionAt
         }
     }
 
-    if (payload.depth <= 1)
-    {
-        payload.depth = 0;
-        return;
-    }
-
-    float diffuseLum = dot(albedo * (1.0f - metallicness), float3(0.2126f, 0.7152f, 0.0722f));
-    float specularLum = dot(F0, float3(0.2126f, 0.7152f, 0.0722f));
-    float3 newRayDirection;
-    float NDotL;
-
-    if (isPrimary)
+    if (isPrimary && (payload.flags & PATH_FLAG_WRITE_GUIDES) != 0)
     {
         float shadowHitDist = NRD_FP16_MAX;
-        float tanRadius     = 0.0f;
-        float3 unshadowed    = 0.0f;
+        float3 unshadowed = 0.0f;
+        float penumbra = NRD_FP16_MAX;
 
         if (PC.sigmaLightIndex >= 0)
         {
@@ -895,7 +878,6 @@ void ClosestHitShader(inout RayPayload payload, in BuiltInTriangleIntersectionAt
             {
                 L = -sl.direction;
                 lightDist = 1e6f;
-                tanRadius = PerFrameData.tanSunAngularRadius;
                 lightRadiance = sl.colour * sl.intensity;
             }
             else
@@ -903,7 +885,6 @@ void ClosestHitShader(inout RayPayload payload, in BuiltInTriangleIntersectionAt
                 LightSample c = SampleLight(sl, payload.newOrigin);  // centre: attenuation + spot cone
                 L = c.direction;
                 lightDist = c.distance;
-                tanRadius = sl.radius / max(c.distance, 1e-4f);
                 lightRadiance = c.radiance;
             }
 
@@ -932,14 +913,29 @@ void ClosestHitShader(inout RayPayload payload, in BuiltInTriangleIntersectionAt
                     unshadowed = lightRadiance * NdotL * (kD * albedo * oneOverPi + spec.value);
                 }
             }
+
+            penumbra = sl.type == directionalLight
+                ? SIGMA_FrontEnd_PackPenumbra(shadowHitDist, PerFrameData.tanSunAngularRadius)
+                : SIGMA_FrontEnd_PackPenumbra(shadowHitDist, lightDist, 2.0f * sl.radius);
         }
 
-        gOutPenumbra[pixel] = SIGMA_FrontEnd_PackPenumbra(shadowHitDist, tanRadius);
+        gOutPenumbra[pixel] = penumbra;
         gOutSigmaLight[pixel] = float4(unshadowed, 0.0f);
+    }
 
-        // NRD: choose ONE lobe here; the rest of the path then feeds that lobe's signal only.
-        // Probability clamped to [1/4, 3/4] + Bayer dithering guarantees both lobes inside every 3x3 block,
-        // which RELAX's HitDistanceReconstructionMode::AREA_3X3 relies on. Exact 0 (pure metal) is allowed.
+    if (payload.depth <= 1)
+    {
+        payload.depth = 0;
+        return;
+    }
+
+    float diffuseLum = dot(albedo * (1.0f - metallicness), float3(0.2126f, 0.7152f, 0.0722f));
+    float specularLum = dot(F0, float3(0.2126f, 0.7152f, 0.0722f));
+    float3 newRayDirection;
+    float NDotL;
+
+    if (isPrimary)
+    {
         float diffuseProbability = diffuseLum / max(diffuseLum + specularLum, 1e-4f);
         diffuseProbability = diffuseProbability > 0.0f ? clamp(diffuseProbability, 0.25f, 0.75f) : 0.0f;
 

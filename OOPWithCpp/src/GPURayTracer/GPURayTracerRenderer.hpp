@@ -100,7 +100,7 @@ namespace OWC
 
         u32 m_FrameIndex = 0;
 
-        bool m_ScreenNeedsRefreshing = false;
+        bool m_ScreenNeedsRefreshing = true;
 
         bool m_ValidationOn = false;
 

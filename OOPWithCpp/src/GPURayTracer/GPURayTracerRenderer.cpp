@@ -89,8 +89,11 @@ namespace OWC
 		const Vec3 movePos = m_KeyPressedOnVec3 * m_MoveSpeed * deltaTime;
 		CalculateCamera(movePos);
 
+		// Must match between NRD and the composite: viewZ beyond it is "sky", and NRD leaves those output pixels untouched
+		constexpr f32 denoisingRange = 500000.0f;
+
 		UniformBufferObject ubo {
-			.denoisingRange = 500000.f,
+			.denoisingRange = denoisingRange,
 			.validationEnable = m_ValidationOn ? 1u : 0u,
 			.SigmaOn = m_Scene->GetSelectedSunLightIndex().has_value() ? 1u : 0u,
 			.fullscreenPanel = m_FullscreenPanel,
@@ -145,6 +148,7 @@ namespace OWC
 		commonSettings.cameraJitterPrev[0] = m_PreCamJit.x;
 		commonSettings.cameraJitterPrev[1] = m_PreCamJit.y;
 
+		commonSettings.denoisingRange = denoisingRange;
 		commonSettings.enableValidation = m_ValidationOn;
 
 		commonSettings.timeDeltaBetweenFrames = app.GetDeltaTime();
@@ -258,10 +262,9 @@ namespace OWC
 		ImGui::DragFloat3("Camera Rotation", glm::value_ptr(m_CameraRotation), 0.1f);
 		ImGui::Separator();
 		ImGui::SliderFloat("Horizontal FOV", &m_HFOV, 1.0f, 179.0f);
-		if (ImGui::SliderInt("Number of Bounces", &m_NumberOfBounces, 0, 128))
+		if (ImGui::SliderInt("Number of Bounces", &m_NumberOfBounces, 2, 128, "%d", ImGuiSliderFlags_ClampOnInput | ImGuiSliderFlags_Logarithmic))
 		{
 			Graphics::Renderer::AddToEndOfFrameCleanUp([RTRR = std::move(m_RayTracingRenderPass), DRR = std::move(m_DisplayRenderPass)](){});
-			m_NumberOfBounces = glm::clamp(m_NumberOfBounces, 0, 128);
 			m_ScreenNeedsRefreshing = true;
 			SetupRenderPass();
 		}
@@ -550,7 +553,6 @@ namespace OWC
 		Renderer::TransitionImage(m_DisplayRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST), AccessMask::ShaderRead, StageMask::ComputeShader, ImageLayout::General);
 		Renderer::TransitionImage(m_DisplayRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST), AccessMask::ShaderRead, StageMask::ComputeShader, ImageLayout::General);
 		Renderer::TransitionImage(m_DisplayRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_PENUMBRA), AccessMask::ShaderRead, StageMask::ComputeShader, ImageLayout::General);
-		Renderer::TransitionImage(m_DisplayRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST), AccessMask::ShaderRead, StageMask::ComputeShader, ImageLayout::General);
 		Renderer::TransitionImage(m_DisplayRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::OUT_VALIDATION), AccessMask::ShaderRead, StageMask::ComputeShader, ImageLayout::General);
 		Renderer::TransitionImage(m_DisplayRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST), AccessMask::ShaderRead, StageMask::ComputeShader, ImageLayout::General);
 		Renderer::TransitionImage(m_DisplayRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST), AccessMask::ShaderRead, StageMask::ComputeShader, ImageLayout::General);
@@ -919,8 +921,11 @@ namespace OWC
 	{
 		if (m_Scene->GetSelectedSunLightIndex().has_value())
 		{
-			const Vec3p toSun = glm::normalize(m_Scene->GetSelectedSunLightIndex().value().second);
-			m_NRDImpl->SetSigmaLightDirection(toSun);
+			// Only meaningful for a directional sun. A point light is stored with a zero vector, and
+			// normalize(0) = NaN would end up in SIGMA's constant buffer
+			const Vec3p toLight = m_Scene->GetSelectedSunLightIndex().value().second;
+			const f32 len2 = glm::dot(toLight, toLight);
+			m_NRDImpl->SetSigmaLightDirection(len2 > 1e-12f ? toLight * glm::inversesqrt(len2) : Vec3p(0.0f));
 		}
 	}
 
