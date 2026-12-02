@@ -26,8 +26,8 @@ namespace OWC
         tg3_parse_options_init(&options);
 
         tg3_error_stack errorStack;
-        errorStack.has_error = false; // explicitly set this to false
-        tg3_model model;
+        tg3_error_stack_init(&errorStack);
+        tg3_model model{};
         tg3_parse_file(&model, &errorStack, gltfFilePath.data(), gltfFilePath.size(), &options);
 
         if (errorStack.has_error)
@@ -48,6 +48,8 @@ namespace OWC
                     Log<LogLevel::Error>("Unknown TinyGLTF message: {}", e.message);
                     break;
                 }
+            tg3_error_stack_free(&errorStack);
+            tg3_model_free(&model);
             return;
         }
 
