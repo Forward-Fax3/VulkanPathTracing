@@ -430,4 +430,4 @@ OOPWithCpp/OOPWithCpp*.vcxproj.filters
 
 /bin/*
 cmake-build*
-.idea
+/.idea/
