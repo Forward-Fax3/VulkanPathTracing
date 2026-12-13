@@ -20,7 +20,7 @@ static constexpr OWC::i32 DEFAULT_TRIANGLES = -1l;
 
 namespace OWC
 {
-    VulkanSceneMesh::VulkanSceneMesh(const tg3_model& model, i32 meshIndex, u32 customInstancesIndex, const std::unordered_map<uSize, uSize>& gltfBufferPosToIndicesOffset, uSize verticesPosOffset, const std::shared_ptr<Graphics::GeneralBuffer>& GPUBuffer, std::vector<GPUData>& GPUData, std::vector<Vec3p>& verticesPos, std::vector<VertexData>& verticesData)
+    VulkanSceneMesh::VulkanSceneMesh(const tg3_model& model, const i32 meshIndex, const u32 customInstancesIndex, const u32 indexedIndirectDrawsIndex, const std::unordered_map<uSize, uSize>& gltfBufferPosToIndicesOffset, const uSize verticesPosOffset, const std::shared_ptr<Graphics::GeneralBuffer>& GPUBuffer, std::vector<GPUData>& GPUData, std::vector<Vec3p>& verticesPos, std::vector<VertexData>& verticesData)
         : m_CustomInstanceIndex(customInstancesIndex)
     {
         const tg3_mesh& mesh = model.meshes[meshIndex];
@@ -37,6 +37,10 @@ namespace OWC
         m_PrimitiveCount.reserve(mesh.primitives_count);
         m_BuildRanges.reserve(mesh.primitives_count);
         m_Triangles.reserve(mesh.primitives_count);
+        m_DrawIndexedIndirectCommands.reserve(mesh.primitives_count);
+        m_DrawGeometryIndices.reserve(mesh.primitives_count);
+        m_DrawIsOpaque.reserve(mesh.primitives_count);
+        u32 geometryIndex = 0;
 
         for (u32 i = 0; i < mesh.primitives_count; i++)
         {
@@ -44,14 +48,27 @@ namespace OWC
 
             if (prim.mode != TG3_MODE_TRIANGLES && prim.mode != DEFAULT_TRIANGLES)
             {
+                m_DrawIndexedIndirectCommands.emplace_back(
+                    0,0,0,0, indexedIndirectDrawsIndex + i
+                );
+                m_DrawGeometryIndices.emplace_back(std::numeric_limits<u32>::max());
+                m_DrawIsOpaque.emplace_back(1);
                 Log<LogLevel::Error>("Mesh primitive {} in mesh {} is not in triangle mode, which is required for ray tracing. Skipping this primitive.", i, meshIndex);
                 continue;
             }
             if (prim.indices == -1)
             {
+                m_DrawIndexedIndirectCommands.emplace_back(
+                    0,0,0,0, indexedIndirectDrawsIndex + i
+                );
+                m_DrawGeometryIndices.emplace_back(std::numeric_limits<u32>::max());
+                m_DrawIsOpaque.emplace_back(1);
                 Log<LogLevel::Warn>("Mesh primitive {} in mesh {} does not have an index accessor, which is required for ray tracing. Skipping this primitive.", i, meshIndex);
                 continue;
             }
+
+            m_DrawGeometryIndices.emplace_back(m_CustomInstanceIndex + geometryIndex);
+            geometryIndex++;
 
             const AttributeData positionData = extractAttribute(prim, "POSITION", model);
 
@@ -68,7 +85,7 @@ namespace OWC
                 vk::DeviceOrHostAddressConstKHR().setDeviceAddress(vulkanBuffer->GetBufferDeviceAddress() + verticesPosOffset + verticesData.size() * sizeof(Vec3p)),
                 sizeof(Vec3p),
                 maxIndex,
-                accessor.component_type == TG3_COMPONENT_TYPE_UNSIGNED_SHORT ? vk::IndexType::eUint16 : vk::IndexType::eUint32,
+                vk::IndexType::eUint32,
                 vk::DeviceOrHostAddressConstKHR().setDeviceAddress(vulkanBuffer->GetBufferDeviceAddress() + gltfBufferPosToIndicesOffset.at(indexData.offset))
             );
 
@@ -76,6 +93,7 @@ namespace OWC
             if (prim.material != -1)
                 if (const auto& material = model.materials[prim.material]; tg3_str_equals_cstr(material.alpha_mode, "OPAQUE"))
                     isOpaque = true;
+            m_DrawIsOpaque.emplace_back(isOpaque); // same flag as the BLAS geometry, so raster matches the any-hit shader
 
             m_Geometries.emplace_back(
                 vk::GeometryTypeKHR::eTriangles,
@@ -222,11 +240,18 @@ namespace OWC
                 }
             }
 
+            m_DrawIndexedIndirectCommands.emplace_back(
+                indexData.count,
+                1,
+                static_cast<u32>(gltfBufferPosToIndicesOffset.at(indexData.offset) / sizeof(u32)), // relative to an index buffer bound at offset 0
+                static_cast<i32>(verticesPos.size()),
+                indexedIndirectDrawsIndex + i
+            );
+
             GPUData.emplace_back(
                 gltfBufferPosToIndicesOffset.at(indexData.offset),
-                 alignUp(verticesPosOffset + verticesPos.capacity() * sizeof(Vec3p), alignof(VertexData)) + verticesData.size() * sizeof(VertexData),
-                prim.material,
-                accessor.component_type == TG3_COMPONENT_TYPE_UNSIGNED_INT ? static_cast<u32>(true) : static_cast<u32>(false)
+                alignUp(verticesPosOffset + verticesPos.capacity() * sizeof(Vec3p), alignof(VertexData)) + verticesData.size() * sizeof(VertexData),
+                prim.material
             );
 
             for (u32 j = 0; j < positionData.count; j++)
@@ -266,7 +291,7 @@ namespace OWC
         Log<LogLevel::Trace>("Mesh {} prepped {} geometries from {} primitives", meshIndex, m_Geometries.size(), mesh.primitives_count);
     }
 
-    VulkanSceneMesh::VulkanSceneMesh(const aiScene& scene, const std::unordered_map<aiFace*, u64>& assimpFacePtrToGPUOffset, u32 meshIndex, uSize vertexPosOffset, const u32 customInstancesIndex, const std::shared_ptr<Graphics::GeneralBuffer>& GPUBuffer, std::vector<GPUData>& GPUData, std::vector<Vec3p>& verticesPos, std::vector<VertexData>& verticesData)
+    VulkanSceneMesh::VulkanSceneMesh(const aiScene& scene, const std::unordered_map<aiFace*, u64>& assimpFacePtrToGPUOffset, u32 meshIndex, uSize vertexPosOffset, const u32 customInstancesIndex, const u32 indexedIndirectDrawsIndex, const std::shared_ptr<Graphics::GeneralBuffer>& GPUBuffer, std::vector<GPUData>& GPUData, std::vector<Vec3p>& verticesPos, std::vector<VertexData>& verticesData)
         : m_CustomInstanceIndex(customInstancesIndex)
     {
         const aiMesh& mesh = *scene.mMeshes[meshIndex];
@@ -282,14 +307,16 @@ namespace OWC
         GPUData.emplace_back(
             assimpFacePtrToGPUOffset.at(mesh.mFaces),
             alignUp(vertexPosOffset + verticesPos.capacity() * sizeof(Vec3p), alignof(VertexData)) + verticesData.size() * sizeof(VertexData),
-            mesh.mMaterialIndex,
-            static_cast<u32>(true)
+            mesh.mMaterialIndex
         );
 
         m_Geometries.reserve(1);
         m_PrimitiveCount.reserve(1);
         m_BuildRanges.reserve(1);
         m_Triangles.reserve(1);
+        m_DrawIndexedIndirectCommands.reserve(1);
+        m_DrawGeometryIndices.reserve(1);
+        m_DrawIsOpaque.reserve(1);
 
         m_Triangles.emplace_back(
             vk::Format::eR32G32B32Sfloat,
@@ -315,6 +342,16 @@ namespace OWC
 
         m_PrimitiveCount.emplace_back(mesh.mNumFaces);
         m_BuildRanges.emplace_back(mesh.mNumFaces, 0, 0, 0);
+
+        m_DrawIndexedIndirectCommands.emplace_back(
+            mesh.mNumFaces * 3,
+            1,
+            static_cast<u32>(assimpFacePtrToGPUOffset.at(mesh.mFaces) / sizeof(u32)), // relative to an index buffer bound at offset 0
+            static_cast<i32>(verticesPos.size()),
+            indexedIndirectDrawsIndex
+        );
+        m_DrawGeometryIndices.emplace_back(m_CustomInstanceIndex); // an assimp mesh is a single geometry
+        m_DrawIsOpaque.emplace_back(isOpaque); // same flag as the BLAS geometry
 
         for (u32 i = 0; i < mesh.mNumVertices; i++)
         {
@@ -364,6 +401,23 @@ namespace OWC
 
             verticesPos.emplace_back(pos);
             verticesData.emplace_back(vertexData);
+        }
+    }
+
+    void VulkanSceneMesh::AddIndexedIndirectDraw(const u32 numOfPrimitives, const u32 indexedIndirectDrawsIndex)
+    {
+        m_DrawIndexedIndirectCommands.reserve(m_DrawIndexedIndirectCommands.size() + numOfPrimitives);
+        for (u32 i = 0; i < numOfPrimitives; i++)
+        {
+            // this fails there's other problems before this
+            const auto& DIIC = m_DrawIndexedIndirectCommands[i];
+            m_DrawIndexedIndirectCommands.emplace_back(
+                DIIC.indexCount,
+                DIIC.instanceCount,
+                DIIC.firstIndex,
+                DIIC.vertexOffset,
+                indexedIndirectDrawsIndex + i
+            );
         }
     }
 } // OWC

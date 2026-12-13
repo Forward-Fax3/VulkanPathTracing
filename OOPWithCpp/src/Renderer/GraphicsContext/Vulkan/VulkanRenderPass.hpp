@@ -26,8 +26,11 @@ namespace OWC::Graphics
 		void CopyImage(const std::shared_ptr<TextureImage>& srcImage, const std::shared_ptr<DynamicTextureBuffer>& dstImage) override;
 		void BeginDynamicPass() override;
 		void BeginRasterPass() override;
+		void BeginRasterPass(std::span<const RenderAttachment> renderAttachments, const std::shared_ptr<TextureImage>& depthImage, Vec2u32 resolution) override;
 		void AddPipeline(const BaseShader& shader) override;
+		void IndexBufferBind(const std::shared_ptr<GeneralBuffer>& buffer, uSize offset) override;
 		void Draw(u32 vertexCount, u32 instanceCount, u32 firstVertex, u32 firstInstance) override;
+		void DrawIndexedIndirect(const std::shared_ptr<GeneralBuffer>& indirectBuffer, u32 indirectBufferOffset, u32 indirectBufferCount) override;
 		void RayTrace(const BaseShader& shader, u32 width, u32 height, u32 depth) override;
 		void EndRenderPass() override;
 		void EndPass() override;
@@ -45,5 +48,6 @@ namespace OWC::Graphics
 
 	private:
 		std::vector<vk::raii::CommandBuffer> m_CommandBuffers = {};
+		u32 m_QueueFamily = std::numeric_limits<u32>::max();
 	};
 }

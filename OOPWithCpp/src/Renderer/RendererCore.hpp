@@ -61,17 +61,20 @@ namespace OWC::Graphics
         R10G10B10A2_Uint,
         R11G11B10_UFloat,
         R9G9B9E5_UFloat,
+
+        D32_SFloat,
     };
 
     enum class ImageLayout : u8
     {
         Undefined = 0,
-        ColorAttachmentOptimal = 1,
-        DepthStencilAttachmentOptimal = 2,
-        ShaderReadOnlyOptimal = 3,
-        TransferSrcOptimal = 4,
-        TransferDstOptimal = 5,
-        General = 6,
+        ColorAttachmentOptimal,
+        DepthStencilAttachmentOptimal,
+        AttachmentOptimal,
+        ShaderReadOnlyOptimal,
+        TransferSrcOptimal,
+        TransferDstOptimal,
+        General,
     };
 
     enum class AccessMask : u16
@@ -115,6 +118,9 @@ namespace OWC::Graphics
         TopOfPipe = 1 << 7,
         BottomOfPipe = 1 << 8,
         Transfer = 1 << 9,
+        ColorAttachmentOutput = 1 << 10,
+        EarlyFragmentTests = 1 << 11,
+        LateFragmentTests = 1 << 12,
     };
 
     OWC_FORCE_INLINE StageMask operator|(const StageMask lhs, const StageMask rhs) noexcept
@@ -126,4 +132,19 @@ namespace OWC::Graphics
     {
         return static_cast<StageMask>(std::to_underlying(lhs) & std::to_underlying(rhs));
     }
+
+    enum class LoadAttachment : u8
+    {
+        Load,
+        Clear,
+        DontCare,
+        None
+    };
+
+    enum class StoreAttachment : u8
+    {
+        Store,
+        DontCare,
+        None
+    };
 }

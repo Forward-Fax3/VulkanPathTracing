@@ -808,7 +808,8 @@ namespace OWC::Graphics
 			.setDescriptorBindingVariableDescriptorCount(vk::True)
 			.setShaderSampledImageArrayNonUniformIndexing(vk::True)
 			.setShaderStorageBufferArrayNonUniformIndexing(vk::True)
-			.setShaderUniformBufferArrayNonUniformIndexing(vk::True);
+			.setShaderUniformBufferArrayNonUniformIndexing(vk::True)
+			.setDrawIndirectCount(vk::True);
 
 		auto Vulkan11features = vk::PhysicalDeviceVulkan11Features()
 			.setPNext(&vulkan12features)
@@ -825,7 +826,9 @@ namespace OWC::Graphics
 				.setShaderInt16(vk::True)
 				.setShaderInt64(vk::True)
 				.setFragmentStoresAndAtomics(vk::True)
-				.setShaderImageGatherExtended(vk::True));
+				.setShaderImageGatherExtended(vk::True)
+				.setMultiDrawIndirect(vk::True)
+				.setDrawIndirectFirstInstance(vk::True)); // firstInstance carries the draw index (SV_VulkanInstanceID in GBuffer.slang)
 
 		auto deviceCreateInfo = vk::DeviceCreateInfo()
 			.setQueueCreateInfos(deviceQueueCreateInfos)

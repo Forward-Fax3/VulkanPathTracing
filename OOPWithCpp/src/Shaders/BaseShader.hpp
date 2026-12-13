@@ -9,6 +9,7 @@
 #include <vector>
 #include <span>
 #include <memory>
+#include <optional>
 #include <utility>
 
 
@@ -131,6 +132,39 @@ namespace OWC::Graphics
 		std::string_view entryPoint; // optional, if left empty "main" will be assumed
 	};
 
+	enum class CompareOp : u8
+	{
+		Never,
+		Less,
+		Equal,
+		LessOrEqual,
+		Greater,
+		NotEqual,
+		GreaterOrEqual,
+		Always,
+	};
+
+	struct ColourAttachmentDescription
+	{
+		Format format = Format::Undefined;
+		bool blendEnabled = false; // standard alpha blending (src alpha, one minus src alpha)
+	};
+
+	struct DepthAttachmentDescription
+	{
+		Format format = Format::D32_SFloat;
+		CompareOp compareOp = CompareOp::Greater; // reverse-Z
+		bool depthWrite = true;
+	};
+
+	struct PipelineAttachments
+	{
+		// Must match, in order, the formats of the attachments the pass is begun with.
+		// Empty: a single swapchain-format attachment with alpha blending (the original behaviour).
+		std::span<const ColourAttachmentDescription> colourAttachments = {};
+		std::optional<DepthAttachmentDescription> depthAttachment = std::nullopt;
+	};
+
 	class BaseShader
 	{
 	public:
@@ -149,7 +183,7 @@ namespace OWC::Graphics
 
 		virtual void BindTLAS(u32 binding, const std::shared_ptr<BaseTLAS>& tlasBuffer) = 0;
 
-		static std::unique_ptr<BaseShader> CreateShader(const std::span<const ShaderData>& shaderDatas, const std::span<const VertexBindings>& vertexBindings = {}, const std::span<const VertexAttributes>& vertexAttributes = {});
+		static std::unique_ptr<BaseShader> CreateShader(const std::span<const ShaderData>& shaderDatas, const std::span<const VertexBindings>& vertexBindings = {}, const std::span<const VertexAttributes>& vertexAttributes = {}, const PipelineAttachments& attachments = {});
 		static std::unique_ptr<BaseShader> CreateRTShader(const std::span<const ShaderData>& shaderDatas);
 
 	private:

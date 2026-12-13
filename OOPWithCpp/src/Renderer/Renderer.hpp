@@ -13,6 +13,15 @@
 
 namespace OWC::Graphics
 {
+	struct RenderAttachment
+	{
+        std::shared_ptr<TextureImage> imageAttachment;
+		ImageLayout imageLayout;
+		LoadAttachment load;
+		StoreAttachment store;
+		std::optional<Colour> clearColour;
+	};
+
 	class GraphicsContext;
 
 	struct DynamicRangeInfo {
@@ -74,8 +83,11 @@ namespace OWC::Graphics
 		void virtual CopyImage(const std::shared_ptr<TextureImage>& srcImage, const std::shared_ptr<DynamicTextureBuffer>& dstImage) = 0;
 		void virtual BeginDynamicPass() = 0;
 		void virtual BeginRasterPass() = 0;
+		void virtual BeginRasterPass(std::span<const RenderAttachment> renderAttachments, const std::shared_ptr<TextureImage>& depthImage, Vec2u32 resolution) = 0;
 		void virtual AddPipeline(const BaseShader& shader) = 0;
+		void virtual IndexBufferBind(const std::shared_ptr<GeneralBuffer>& buffer, uSize offset) = 0;
 		void virtual Draw(u32 vertexCount, u32 instanceCount, u32 firstVertex, u32 firstInstance) = 0;
+		void virtual DrawIndexedIndirect(const std::shared_ptr<GeneralBuffer>& indirectBuffer, u32 indirectBufferOffset, u32 indirectBufferCount) = 0;
 		void virtual RayTrace(const BaseShader& shader, u32 width, u32 height, u32 depth) = 0;
 		void virtual EndRenderPass() = 0;
 		void virtual EndPass() = 0;
@@ -110,6 +122,7 @@ namespace OWC::Graphics
 
 		static void BeginDynamicPass(const std::shared_ptr<RenderPassData>& data);
 		static void BeginRasterPass(const std::shared_ptr<RenderPassData>& data);
+		static void BeginRasterPass(const std::shared_ptr<RenderPassData>& data, std::span<const RenderAttachment> attributeDatas, const std::shared_ptr<TextureImage>& depthImage, Vec2u32 resolution);
 
 		static void PushConstant(const std::shared_ptr<RenderPassData>& data, const BaseShader& shader, uSize size, const void* dataPtr);
 		static void TransitionImage(const std::shared_ptr<RenderPassData>& data, const std::shared_ptr<TextureImage>& textureBuffer, AccessMask dstAccessMask, StageMask dstStageMask, ImageLayout newLayout);
@@ -119,7 +132,9 @@ namespace OWC::Graphics
 		static void CopyImage(const std::shared_ptr<RenderPassData>& data, const std::shared_ptr<TextureImage>& srcImage, const std::shared_ptr<DynamicTextureBuffer>& dstImage);
 		//static void CopyImage(const std::shared_ptr<RenderPassData>& data, const std::shared_ptr<DynamicRangeInfo>& srcImage, const std::shared_ptr<DynamicTextureBuffer>& dstImage);
 		static void PipelineBind(const std::shared_ptr<RenderPassData>& data, const BaseShader& shader);
+		static void IndexBufferBind(const std::shared_ptr<RenderPassData>& data, const std::shared_ptr<GeneralBuffer>& buffer, uSize offset);
 		static void Draw(const std::shared_ptr<RenderPassData>& data, u32 vertexCount, u32 instanceCount = 1, u32 firstVertex = 0, u32 firstInstance = 0);
+		static void DrawIndexedIndirect(const std::shared_ptr<RenderPassData>& data, const std::shared_ptr<GeneralBuffer>& indirectBuffer, u32 indirectBufferOffset, u32 indirectBufferCount);
 		static void RayTrace(const std::shared_ptr<RenderPassData>& data, const BaseShader& shader, u32 width, u32 height, u32 depth);
 		static void EndRasterPass(const std::shared_ptr<RenderPassData>& data);
 		static void EndPass(const std::shared_ptr<RenderPassData>& data);

@@ -122,23 +122,36 @@ namespace OWC::Graphics
 	class GeneralBuffer
 	{
 	public:
-		GeneralBuffer() = default;
 		virtual ~GeneralBuffer() = default;
-		GeneralBuffer(GeneralBuffer&) = default;
+
+		template <typename T>
+		requires std::is_trivially_copyable_v<T>
+		OWC_FORCE_INLINE void UpdateBufferData(const T* const data, const uSize count = 0, const uSize offset = 0)
+		{
+			UpdateBufferData(std::as_bytes(std::span{ data, count }), offset);
+		}
+
+		template <std::ranges::contiguous_range R>
+		requires std::is_trivially_copyable_v<std::ranges::range_value_t<R>>
+		OWC_FORCE_INLINE void UpdateBufferData(const R& data, const uSize offset = 0)
+		{
+			UpdateBufferDataImpl(std::as_bytes(std::span{ data }), offset);
+		}
+
+		[[nodiscard]] virtual u64 GetDeviceBufferPtr() const = 0;
+		[[nodiscard]] virtual uSize GetSize() const = 0;
+
+		static std::shared_ptr<GeneralBuffer> CreateGeneralBuffer(uSize size, uSize alignment = 0);
+
+	protected:
+		GeneralBuffer() = default;
+		GeneralBuffer(const GeneralBuffer&) = default;
 		GeneralBuffer& operator=(const GeneralBuffer&) = default;
 		GeneralBuffer(GeneralBuffer&&) noexcept = default;
 		GeneralBuffer& operator=(GeneralBuffer&&) noexcept = default;
 
-		virtual void UpdateBufferDataImpl(const u8* data, uSize count, uSize offset) = 0;
-
-		OWC_FORCE_INLINE void UpdateBufferData(const u8* data, const uSize count = 0, const uSize offset = 0)
-		{
-			UpdateBufferDataImpl(data, count, offset);
-		}
-
-		[[nodiscard]] virtual uSize GetDeviceBufferPtr() const = 0;
-
-		static std::shared_ptr<GeneralBuffer> CreateGeneralBuffer(uSize size, uSize alignment = 0);
+	private:
+		virtual void UpdateBufferDataImpl(std::span<const std::byte> data, uSize offset) = 0;
 	};
 
 	class HostVisibleUniformBuffer

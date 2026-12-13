@@ -39,7 +39,7 @@ namespace OWC
         const auto& queueIndices = vkCore.GetAllUniqueQueuesIndices();
 
         VulkanGeneralBuffer buffer(BLASInstances.size() * sizeof(vk::AccelerationStructureInstanceKHR));
-        buffer.UpdateBufferData(std::bit_cast<const u8*>(BLASInstances.data()));
+        buffer.UpdateBufferData(BLASInstances);
 
         auto accelerationStructureInstanceData = vk::AccelerationStructureGeometryInstancesDataKHR()
             .setData(vk::DeviceOrHostAddressConstKHR().setDeviceAddress(buffer.GetBufferDeviceAddress()));

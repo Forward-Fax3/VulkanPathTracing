@@ -1,5 +1,6 @@
 #include "GLTFLoaderHelper.hpp"
 
+
 namespace OWC
 {
     u32 computeMaxIndex(const tg3_model& model, const tg3_accessor& indexAccessor, u32 fallbackMaxVertex)

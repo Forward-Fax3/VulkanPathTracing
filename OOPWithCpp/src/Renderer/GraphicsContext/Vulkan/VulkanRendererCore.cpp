@@ -97,6 +97,8 @@ namespace OWC::Graphics
             return vk::Format::eB10G11R11UfloatPack32;
         case Format::R9G9B9E5_UFloat:
             return vk::Format::eE5B9G9R9UfloatPack32;
+        case Format::D32_SFloat:
+            return vk::Format::eD32Sfloat;
         case Format::Undefined:
         default:
             return vk::Format::eUndefined;
@@ -157,6 +159,12 @@ namespace OWC::Graphics
 			result |= vk::PipelineStageFlagBits2::eRayTracingShaderKHR;
 		if (testBitMask(stageMask, StageMask::Transfer))
 			result |= vk::PipelineStageFlagBits2::eTransfer;
+        if (testBitMask(stageMask, StageMask::ColorAttachmentOutput))
+            result |= vk::PipelineStageFlagBits2::eColorAttachmentOutput;
+        if (testBitMask(stageMask, StageMask::EarlyFragmentTests))
+            result |= vk::PipelineStageFlagBits2::eEarlyFragmentTests;
+        if (testBitMask(stageMask, StageMask::LateFragmentTests))
+            result |= vk::PipelineStageFlagBits2::eLateFragmentTests;
 
 		return result;
 	}
@@ -171,6 +179,8 @@ namespace OWC::Graphics
 			return vk::ImageLayout::eColorAttachmentOptimal;
 		case ImageLayout::DepthStencilAttachmentOptimal:
 			return vk::ImageLayout::eDepthStencilAttachmentOptimal;
+		case ImageLayout::AttachmentOptimal:
+		    return vk::ImageLayout::eAttachmentOptimal;
 		case ImageLayout::ShaderReadOnlyOptimal:
 			return vk::ImageLayout::eShaderReadOnlyOptimal;
 		case ImageLayout::TransferSrcOptimal:
@@ -184,4 +194,38 @@ namespace OWC::Graphics
 			return vk::ImageLayout::eUndefined;
 		}
 	}
+
+    vk::AttachmentLoadOp GetVulkanAttachmentLoadOp(const LoadAttachment loadOp)
+    {
+        switch (loadOp)
+        {
+        case LoadAttachment::Load:
+            return vk::AttachmentLoadOp::eLoad;
+        case LoadAttachment::Clear:
+            return vk::AttachmentLoadOp::eClear;
+        case LoadAttachment::DontCare:
+            return vk::AttachmentLoadOp::eDontCare;
+        case LoadAttachment::None:
+            return vk::AttachmentLoadOp::eNone;
+        default:
+            Log<LogLevel::Error>("Invalid LoadAttachment specified when converting to Vulkan attachment load op");
+            return vk::AttachmentLoadOp::eDontCare;
+        }
+    }
+
+    vk::AttachmentStoreOp GetVulkanAttachmentStoreOp(const StoreAttachment storeAttachment)
+    {
+        switch (storeAttachment)
+        {
+        case StoreAttachment::Store:
+            return vk::AttachmentStoreOp::eStore;
+        case StoreAttachment::DontCare:
+            return vk::AttachmentStoreOp::eDontCare;
+        case StoreAttachment::None:
+            return vk::AttachmentStoreOp::eNone;
+        default:
+            Log<LogLevel::Error>("Invalid StoreAttachment specified when converting to Vulkan attachment store op");
+            return vk::AttachmentStoreOp::eStore;
+        }
+    }
 }

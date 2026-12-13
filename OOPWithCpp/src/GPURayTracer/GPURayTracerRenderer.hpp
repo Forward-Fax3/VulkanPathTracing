@@ -60,16 +60,30 @@ namespace OWC
             f32 cosSunAngularRadius = 0.0f;
         };
 
+        enum class GBufferResources
+        {
+            Depth,
+            DiffFactor,
+            SpecFactor,
+            Emission,
+            SigmaLight,
+            BaseColourMetal,
+            Normals
+        };
+
     private: // attributes
+        std::unique_ptr<Graphics::BaseShader> m_GBufferOpaqueShader = nullptr;
+        std::unique_ptr<Graphics::BaseShader> m_GBufferAlphaTestedShader = nullptr;
         std::unique_ptr<Graphics::BaseShader> m_RayTracingShader = nullptr;
         std::unique_ptr<Graphics::BaseShader> m_DisplayShader = nullptr;
+        std::shared_ptr<Graphics::RenderPassData> m_GBufferPass = nullptr;
         std::shared_ptr<Graphics::RenderPassData> m_RayTracingRenderPass = nullptr;
         std::shared_ptr<Graphics::RenderPassData> m_DisplayRenderPass = nullptr;
         std::shared_ptr<Graphics::UniformBuffer> m_UniformBuffer = nullptr;
         std::shared_ptr<Graphics::UniformBuffer> m_RayTracingGPUDataBuffer = nullptr;
 
         std::unordered_map<nrd::ResourceType, std::shared_ptr<Graphics::TextureImage>> m_NRDInputsAndOutputs{};
-        std::vector<std::shared_ptr<Graphics::TextureImage>> m_DemodulatedTextures{};
+        std::map<GBufferResources, std::shared_ptr<Graphics::TextureImage>> m_GBufferTextures{};
 
         Vec3 m_CameraPosition = Vec3(1.0f, 0.2f, 0.0f);
         Vec3 m_CameraRotation = Vec3(0.0f, -90.0f, 0.0f);
@@ -106,5 +120,7 @@ namespace OWC
 
         bool m_UseWindowResolution = true;
         bool m_FirstFrame = true;
+
+        bool m_EnableAlphaTestedGeometry = true;
     };
 } // OWC

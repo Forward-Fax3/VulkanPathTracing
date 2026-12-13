@@ -8,7 +8,11 @@
 #include "VulkanShader.hpp"
 #include "VulkanBuffers.hpp"
 
+#include <vulkan/vulkan_format_traits.hpp>
+
 #include <imgui.h>
+
+#include "glm/gtc/type_ptr.hpp"
 
 
 namespace OWC::Graphics
@@ -38,6 +42,8 @@ namespace OWC::Graphics
 			m_CommandBuffers = vkCore.GetDynamicComputeCommandBuffer();
 		else
 			Log<LogLevel::Critical>("Invalid RenderPassType specified when creating VulkanRenderPass");
+
+		m_QueueFamily = testBitMask(type, RenderPassType::RayTracingBit) ? vkCore.GetComputeQueueIndex() : vkCore.GetGraphicsQueueIndex();
 	}
 
 	void VulkanRenderPass::PushConstant(const BaseShader& shader, const uSize size, const void* dataPtr)
@@ -62,29 +68,44 @@ namespace OWC::Graphics
 
 	void VulkanRenderPass::TransitionImage(const std::shared_ptr<TextureImage>& textureBuffer, const AccessMask dstAccessMask, const StageMask dstStageMask, const ImageLayout newLayout)
 	{
-		const auto vulkanTextureBuffer = std::dynamic_pointer_cast<VulkanStorageImage>(textureBuffer);
+		const auto image = std::dynamic_pointer_cast<VulkanStorageImage>(textureBuffer);
+		if (!image) {
+			Log<LogLevel::Error>("VulkanRenderPass::TransitionImage: texture is not a VulkanStorageImage");
+			return;
+		}
+
+		const bool sameFamily = image->GetLastQueueFamily() == m_QueueFamily;
+
+		const vk::PipelineStageFlags2 srcStage  = sameFamily ? image->GetCurrentPipelineStageFlags() : vk::PipelineStageFlagBits2::eNone;
+		const vk::AccessFlags2        srcAccess = sameFamily ? image->GetCurrentAccessFlags()        : vk::AccessFlagBits2::eNone;
+
+		const vk::Format format = image->GetFormat();
+		vk::ImageAspectFlags aspect{};
+		if (vk::hasDepthComponent(format))   aspect |= vk::ImageAspectFlagBits::eDepth;
+		if (vk::hasStencilComponent(format)) aspect |= vk::ImageAspectFlagBits::eStencil;
+		if (!aspect)                         aspect  = vk::ImageAspectFlagBits::eColor;
 
 		const auto barrier = vk::ImageMemoryBarrier2()
-			.setSrcAccessMask(vulkanTextureBuffer->GetCurrentAccessFlags())
-			.setDstAccessMask(GetVulkanAccessMask(dstAccessMask))
-			.setOldLayout(vulkanTextureBuffer->GetCurrentLayout())
-			.setNewLayout(GetVulkanImageLayout(newLayout))
-			.setSrcStageMask(vulkanTextureBuffer->GetCurrentPipelineStageFlags())
+			.setSrcStageMask(srcStage)
+			.setSrcAccessMask(srcAccess)
 			.setDstStageMask(GetVulkanPipelineStageMask(dstStageMask))
+			.setDstAccessMask(GetVulkanAccessMask(dstAccessMask))
+			.setOldLayout(image->GetCurrentLayout())
+			.setNewLayout(GetVulkanImageLayout(newLayout))
 			.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
 			.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-			.setImage(vulkanTextureBuffer->GetImage())
+			.setImage(image->GetImage())
 			.setSubresourceRange(vk::ImageSubresourceRange()
-				.setAspectMask(vk::ImageAspectFlagBits::eColor)
+				.setAspectMask(aspect)
 				.setBaseMipLevel(0)
 				.setLevelCount(1)
 				.setBaseArrayLayer(0)
-				.setLayerCount(1)
-			);
+				.setLayerCount(1));
 
-		vulkanTextureBuffer->SetCurrentAccessFlags(GetVulkanAccessMask(dstAccessMask));
-		vulkanTextureBuffer->SetCurrentImageLayout(GetVulkanImageLayout(newLayout));
-		vulkanTextureBuffer->SetCurrentPipelineStageFlags(GetVulkanPipelineStageMask(dstStageMask));
+		image->SetCurrentAccessFlags(GetVulkanAccessMask(dstAccessMask));
+		image->SetCurrentImageLayout(GetVulkanImageLayout(newLayout));
+		image->SetCurrentPipelineStageFlags(GetVulkanPipelineStageMask(dstStageMask));
+		image->SetLastQueueFamily(m_QueueFamily);
 
 		const auto dependencyInfo = vk::DependencyInfo().setImageMemoryBarriers(barrier);
 
@@ -290,6 +311,106 @@ namespace OWC::Graphics
 		}
 	}
 
+	void VulkanRenderPass::BeginRasterPass(const std::span<const RenderAttachment> renderAttachments, const std::shared_ptr<TextureImage>& depthImage, const Vec2u32 resolution)
+	{
+		if (testBitMask(GetRenderPassType(), RenderPassType::RayTracingBit))
+		{
+			Log<LogLevel::Error>("Attempted to begin raster pass on a ray tracing render pass. This is not allowed.");
+			return;
+		}
+
+		const auto& vkCore = VulkanCore::GetInstance();
+
+		std::vector<vk::RenderingAttachmentInfo> renderingAttachmentInfos;
+		renderingAttachmentInfos.reserve(renderAttachments.size());
+
+		for (const auto& [imageAttachment, imageLayout, load, store, clearColour] : renderAttachments)
+		{
+			const auto vkImage = std::dynamic_pointer_cast<VulkanStorageImage>(imageAttachment);
+			vk::ClearColorValue clearColorValue { 0.0f, 0.0f, 0.0f, 1.0f};
+
+			if (clearColour.has_value())
+			{
+				const auto& colour = clearColour.value();
+				static constexpr auto cpySize = std::min(sizeof(Colour), sizeof(vk::ClearColorValue::float32));
+				std::memcpy(clearColorValue.float32.data(), glm::value_ptr(colour), cpySize);
+			}
+
+			renderingAttachmentInfos.emplace_back(vk::RenderingAttachmentInfo{}
+				.setImageView(vkImage->GetImageView())
+				.setImageLayout(GetVulkanImageLayout(imageLayout))
+				.setLoadOp(GetVulkanAttachmentLoadOp(load))
+				.setStoreOp(GetVulkanAttachmentStoreOp(store))
+				.setClearValue(clearColorValue)
+			);
+		}
+
+		const auto vulkanDepthImage = std::dynamic_pointer_cast<VulkanStorageImage>(depthImage);
+
+		const auto depthInfo = vk::RenderingAttachmentInfo{}
+			.setImageView(vulkanDepthImage->GetImageView())
+			.setImageLayout(vulkanDepthImage->GetCurrentLayout())
+			.setLoadOp(vk::AttachmentLoadOp::eClear)
+			.setStoreOp(vk::AttachmentStoreOp::eDontCare)
+			.setClearValue(vk::ClearDepthStencilValue(0.0f, 0)); // reverse-Z: 0 is the far
+
+		if (testBitMask(GetRenderPassType(), RenderPassType::Dynamic))
+		{
+			const uSize frameIndex = vkCore.GetCurrentFrameIndex();
+			const vk::CommandBuffer& cmdBuf = m_CommandBuffers[frameIndex];
+
+			const vk::Rect2D rect(
+				vk::Offset2D(0, 0),
+				{
+					resolution.x,
+					resolution.y
+				});
+
+			cmdBuf.beginRendering(vk::RenderingInfo()
+				.setRenderArea(rect)
+				.setLayerCount(1)
+				.setColorAttachmentCount(1)
+				.setColorAttachments(renderingAttachmentInfos)
+				.setPDepthAttachment(&depthInfo)
+			);
+
+			cmdBuf.setViewport(0, vk::Viewport(0.0f, 0.0f,
+				static_cast<f32>(resolution.x),
+				static_cast<f32>(resolution.y),
+				0.0f, 1.0f));
+			cmdBuf.setScissor(0, rect);
+		}
+		else
+		{
+			const uSize numOfFrames = vkCore.GetNumberOfFramesInFlight();
+
+			for (uSize i = 0; i < numOfFrames; i++)
+			{
+				auto& cmdBuf = m_CommandBuffers[i];
+
+				const vk::Rect2D rect(
+					vk::Offset2D(0, 0),
+					{
+					resolution.x,
+					resolution.y
+					});
+
+				cmdBuf.beginRendering(vk::RenderingInfo()
+					.setRenderArea(rect)
+					.setLayerCount(1)
+					.setColorAttachments(renderingAttachmentInfos)
+					.setPDepthAttachment(&depthInfo)
+				);
+
+				cmdBuf.setViewport(0, vk::Viewport(0.0f, 0.0f,
+					static_cast<f32>(resolution.x),
+					static_cast<f32>(resolution.y),
+					0.0f, 1.0f));
+				cmdBuf.setScissor(0, rect);
+			}
+		}
+	}
+
 	void VulkanRenderPass::AddPipeline(const BaseShader& shader)
 	{
 		const auto& vulkanShader = dynamic_cast<const VulkanBaseShader&>(shader);
@@ -325,6 +446,25 @@ namespace OWC::Graphics
 			}
 	}
 
+	void VulkanRenderPass::IndexBufferBind(const std::shared_ptr<GeneralBuffer>& buffer, const uSize offset)
+	{
+		if (testBitMask(GetRenderPassType(), RenderPassType::RayTracingBit))
+		{
+			Log<LogLevel::Error>("IndexBufferBind called on a ray tracing render pass. This is not allowed.");
+			return;
+		}
+
+		const auto vkBuffer = std::dynamic_pointer_cast<VulkanGeneralBuffer>(buffer);
+		if (GetRenderPassType() == RenderPassType::Dynamic)
+		{
+			const uSize frameIndex = VulkanCore::GetInstance().GetCurrentFrameIndex();
+			m_CommandBuffers[frameIndex].bindIndexBuffer(vkBuffer->GetBuffer(), offset, vk::IndexType::eUint32);
+		}
+		else
+			for (auto& cmdBuf : m_CommandBuffers)
+				cmdBuf.bindIndexBuffer(vkBuffer->GetBuffer(), offset, vk::IndexType::eUint32);
+	}
+
 	void VulkanRenderPass::Draw(const u32 vertexCount, const u32 instanceCount, const u32 firstVertex, const u32 firstInstance)
 	{
 		if (testBitMask(GetRenderPassType(), RenderPassType::RayTracingBit))
@@ -341,6 +481,27 @@ namespace OWC::Graphics
 		else
 			for (auto& cmdBuf : m_CommandBuffers)
 				cmdBuf.draw(vertexCount, instanceCount, firstVertex, firstInstance);
+	}
+
+	void VulkanRenderPass::DrawIndexedIndirect(const std::shared_ptr<GeneralBuffer>& indirectBuffer, const u32 indirectBufferOffset, const u32 indirectBufferCount)
+	{
+		if (testBitMask(GetRenderPassType(), RenderPassType::RayTracingBit))
+		{
+			Log<LogLevel::Error>("Draw called on a ray tracing render pass. This is not allowed.");
+			return;
+		}
+
+		const auto vkIndirectBuffer = std::dynamic_pointer_cast<VulkanGeneralBuffer>(indirectBuffer);
+		const auto indirectBufferOffsetInBytes = indirectBufferOffset * static_cast<u32>(sizeof(vk::DrawIndexedIndirectCommand));
+
+		if (GetRenderPassType() == RenderPassType::Dynamic)
+		{
+			const uSize frameIndex = VulkanCore::GetInstance().GetCurrentFrameIndex();
+			m_CommandBuffers[frameIndex].drawIndexedIndirect(vkIndirectBuffer->GetBuffer(), indirectBufferOffsetInBytes, indirectBufferCount, sizeof(vk::DrawIndexedIndirectCommand));
+		}
+		else
+			for (auto& cmdBuf : m_CommandBuffers)
+				cmdBuf.drawIndexedIndirect(vkIndirectBuffer->GetBuffer(), indirectBufferOffsetInBytes, indirectBufferCount, sizeof(vk::DrawIndexedIndirectCommand));
 	}
 
 	void VulkanRenderPass::RayTrace(const BaseShader& shader, const u32 width, const u32 height, const u32 depth)

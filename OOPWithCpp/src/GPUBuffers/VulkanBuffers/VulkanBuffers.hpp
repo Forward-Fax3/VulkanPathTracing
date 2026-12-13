@@ -59,9 +59,6 @@ namespace OWC::Graphics
 	private:
 		vma::raii::Buffer m_IndexBuffer = nullptr;
 		uSize m_NumOfIndices = 0;
-		AccessMask m_AccessMask{};
-		StageMask m_StageMask{};
-		ImageLayout m_ImageLayout{};
 	};
 
 	class VulkanUniformBuffer : public UniformBuffer
@@ -102,6 +99,7 @@ namespace OWC::Graphics
 		void UpdateBufferData(const std::vector<Vec4>& data) override;
 		void UpdateBufferData(const std::span<const std::byte>& data) override;
 
+		[[nodiscard]] OWC_FORCE_INLINE vk::Format GetFormat() const { return m_Format; }
 		[[nodiscard]] OWC_FORCE_INLINE const vk::raii::Image& GetImage() const { return m_TextureImage; }
 		[[nodiscard]] OWC_FORCE_INLINE const vk::raii::ImageView& GetImageView() const { return m_TextureImageView; }
 		[[nodiscard]] OWC_FORCE_INLINE const vk::raii::Sampler& GetSampler() const { return m_TextureSampler; }
@@ -111,9 +109,11 @@ namespace OWC::Graphics
 		[[nodiscard]] OWC_FORCE_INLINE vk::AccessFlags2 GetCurrentAccessFlags() const { return m_CurrentAccessFlags; }
 		[[nodiscard]] OWC_FORCE_INLINE vk::PipelineStageFlags2 GetCurrentPipelineStageFlags() const { return m_CurrentPipelineStageFlags; }
 		[[nodiscard]] OWC_FORCE_INLINE vk::ImageLayout GetCurrentLayout() const { return m_CurrentLayout; }
+		[[nodiscard]] OWC_FORCE_INLINE u32 GetLastQueueFamily() const { return m_LastQueue; }
 		OWC_FORCE_INLINE void SetCurrentAccessFlags(const vk::AccessFlags2 previousAccessFlags) { m_CurrentAccessFlags = previousAccessFlags; }
 		OWC_FORCE_INLINE void SetCurrentPipelineStageFlags(const vk::PipelineStageFlags2 previousPipelineStageFlags) { m_CurrentPipelineStageFlags = previousPipelineStageFlags; }
 		OWC_FORCE_INLINE void SetCurrentImageLayout(const vk::ImageLayout previousLayout) { m_CurrentLayout = previousLayout; }
+		OWC_FORCE_INLINE void SetLastQueueFamily(const u32 queue) { m_LastQueue = queue; }
 
 	private:
 		void InitializeTexture();
@@ -128,6 +128,7 @@ namespace OWC::Graphics
 		vk::AccessFlags2 m_CurrentAccessFlags = vk::AccessFlagBits2::eNone;
 		vk::PipelineStageFlags2 m_CurrentPipelineStageFlags = vk::PipelineStageFlagBits2::eTopOfPipe;
 		vk::ImageLayout m_CurrentLayout = vk::ImageLayout::eUndefined;
+		u32 m_LastQueue = std::numeric_limits<u32>::max();
 	};
 
 	class VulkanDynamicTextureBuffer : public DynamicTextureBuffer
@@ -172,20 +173,22 @@ namespace OWC::Graphics
 
 	class VulkanGeneralBuffer : public GeneralBuffer
 	{
-		public:
+	public:
 		VulkanGeneralBuffer() = delete;
 		explicit VulkanGeneralBuffer(uSize size, uSize alignment = 0);
 		~VulkanGeneralBuffer() override = default;
 		VulkanGeneralBuffer(VulkanGeneralBuffer&&) noexcept = delete;
 		VulkanGeneralBuffer& operator=(VulkanGeneralBuffer&&) noexcept = delete;
 
-		void UpdateBufferDataImpl(const u8* data, uSize count, uSize offset) override;
+		[[nodiscard]] OWC_FORCE_INLINE vk::Buffer GetBuffer() const { return *m_Buffer; }
+		[[nodiscard]] OWC_FORCE_INLINE uSize GetBufferSize() const { return m_BufferSize; }
+		[[nodiscard]] OWC_FORCE_INLINE vk::DeviceAddress GetBufferDeviceAddress() const { return m_BufferDeviceAddress; }
 
-		[[nodiscard]] vk::Buffer GetBuffer() const { return m_Buffer; }
-		[[nodiscard]] uSize GetBufferSize() const { return m_Buffer.getMemoryRequirements().size; }
-		[[nodiscard]] vk::DeviceAddress GetBufferDeviceAddress() const { return m_BufferDeviceAddress; }
+		[[nodiscard]] OWC_FORCE_INLINE uSize GetDeviceBufferPtr() const override { return m_BufferDeviceAddress; }
+		[[nodiscard]] OWC_FORCE_INLINE uSize GetSize() const override { return GetBufferSize(); }
 
-		[[nodiscard]] uSize GetDeviceBufferPtr() const override { return m_BufferDeviceAddress; }
+	private:
+		void UpdateBufferDataImpl(std::span<const std::byte> data, uSize offset) override;
 
 	private:
 		vma::raii::Buffer m_Buffer = nullptr;
@@ -202,9 +205,9 @@ namespace OWC::Graphics
 		VulkanHostVisibleUniformBuffer(VulkanHostVisibleUniformBuffer&&) noexcept = delete;
 		VulkanHostVisibleUniformBuffer& operator=(VulkanHostVisibleUniformBuffer&&) noexcept = delete;
 
-		[[nodiscard]] vk::Buffer GetBuffer() const { return *m_Buffer; }
-		[[nodiscard]] uSize GetBufferSize() const { return m_BufferHostPtr.size(); }
-		[[nodiscard]] vk::DeviceAddress GetBufferDeviceAddress() const { return m_BufferDeviceAddress; }
+		[[nodiscard]] OWC_FORCE_INLINE vk::Buffer GetBuffer() const { return *m_Buffer; }
+		[[nodiscard]] OWC_FORCE_INLINE uSize GetBufferSize() const { return m_BufferHostPtr.size(); }
+		[[nodiscard]] OWC_FORCE_INLINE vk::DeviceAddress GetBufferDeviceAddress() const { return m_BufferDeviceAddress; }
 
 	private:
 		void UpdateBufferDataImpl(std::span<const std::byte> data, uSize offset) override;

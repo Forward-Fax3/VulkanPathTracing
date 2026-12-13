@@ -3,6 +3,8 @@
 #include "VulkanCore.hpp"
 #include "VulkanRendererCore.hpp"
 
+#include <vulkan/vulkan_format_traits.hpp>
+
 
 namespace OWC::Graphics
 {
@@ -676,15 +678,18 @@ namespace OWC::Graphics
 		const auto& device = vkCore.GetDevice();
 		const auto& allocator = vkCore.GetVulkanMemoryAllocator();
 
-		// Create staging buffer
-		const vk::DeviceSize imageSize = data.size();
-
-		if (data.size() != imageSize)
-		{
-			Log<LogLevel::Error>("Data size does not match texture size in VulkanTextureBuffer::UpdateBufferData");
+		if (vk::hasDepthComponent(m_Format) || vk::hasStencilComponent(m_Format)) {
+			Log<LogLevel::Error>("VulkanStorageImage::UpdateBufferData: depth/stencil uploads are not supported on the transfer queue");
 			return;
 		}
 
+		const vk::DeviceSize imageSize = static_cast<vk::DeviceSize>(m_Width) * static_cast<vk::DeviceSize>(m_Height) * static_cast<vk::DeviceSize>(vk::blockSize(m_Format));
+		if (data.size() != imageSize) {
+			Log<LogLevel::Error>("Data size ({}) does not match texture size ({}) in VulkanStorageImage::UpdateBufferData", data.size(), imageSize);
+			return;
+		}
+
+		// Create staging buffer
 		const auto bufferInfo = vk::BufferCreateInfo()
 			.setSize(imageSize)
 			.setUsage(vk::BufferUsageFlagBits::eTransferSrc)
@@ -694,51 +699,51 @@ namespace OWC::Graphics
 			.setUsage(vma::MemoryUsage::eAutoPreferHost)
 			.setFlags(vma::AllocationCreateFlagBits::eHostAccessSequentialWrite | vma::AllocationCreateFlagBits::eMapped);
 
-		vma::AllocationInfo stagingBufferAllocationInfo;
-		auto stagingBufferResult = allocator.createBuffer(bufferInfo, allocCreateInfo, vk::Optional(stagingBufferAllocationInfo));
-		if (!stagingBufferResult)
+		vma::AllocationInfo stagingAllocInfo;
+		auto stagingBufferResult = allocator.createBuffer(bufferInfo, allocCreateInfo, vk::Optional(stagingAllocInfo));
+		if (!stagingBufferResult) {
 			Log<LogLevel::Critical>("Failed to create Vulkan staging buffer: {}", vk::to_string(stagingBufferResult.error()));
+			return;
+		}
 		const auto& stagingBuffer = stagingBufferResult.value();
 
-		if (stagingBufferAllocationInfo.pMappedData == nullptr || stagingBufferAllocationInfo.size != imageSize)
-		{
-			Log<LogLevel::Error>("Failed to map staging buffer memory in VulkanTextureBuffer::UpdateBufferData");
+		if (stagingAllocInfo.pMappedData == nullptr || stagingAllocInfo.size < imageSize) {
+			Log<LogLevel::Error>("Failed to map staging buffer memory in VulkanStorageImage::UpdateBufferData");
+			return;
+		}
+		std::memcpy(stagingAllocInfo.pMappedData, data.data(), imageSize);
+
+		const auto token = vkCore.GetTransferPoolToken();
+		const auto cmd = vkCore.GetSingleTimeTransferCommandBuffer(token);
+		if (const auto beginResult = cmd.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit)); !beginResult) {
+			Log<LogLevel::Critical>("Failed to begin Vulkan single-time transfer command buffer: {}", vk::to_string(beginResult.error()));
+			vkCore.ReturnTransferPoolToken(token);
 			return;
 		}
 
-		std::memcpy(stagingBufferAllocationInfo.pMappedData, data.data(), imageSize);
+		constexpr auto subresourceRange = vk::ImageSubresourceRange()
+			.setAspectMask(vk::ImageAspectFlagBits::eColor)
+			.setBaseMipLevel(0)
+			.setLevelCount(1)
+			.setBaseArrayLayer(0)
+			.setLayerCount(1);
 
-		// Copy staging buffer to texture image and transition image layout
-		const auto token = vkCore.GetTransferPoolToken();
-		const auto cmdTransBuf = vkCore.GetSingleTimeTransferCommandBuffer(token);
-		if (const auto cmdTransBufBeginResult = cmdTransBuf.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit)); !cmdTransBufBeginResult)
-			Log<LogLevel::Critical>("Failed to begin Vulkan single-time transfer command buffer: {}", vk::to_string(cmdTransBufBeginResult.error()));
-
-		const std::array imageMemoryBarrierBegin = {
+		const std::array toTransfer = {
 			vk::ImageMemoryBarrier2()
-				.setSrcStageMask(GetCurrentPipelineStageFlags())
+				.setSrcStageMask(vk::PipelineStageFlagBits2::eNone)
+				.setSrcAccessMask(vk::AccessFlagBits2::eNone)
 				.setDstStageMask(vk::PipelineStageFlagBits2::eTransfer)
-				.setSrcAccessMask(GetCurrentAccessFlags())
 				.setDstAccessMask(vk::AccessFlagBits2::eTransferWrite)
-				.setOldLayout(GetCurrentLayout())
+				.setOldLayout(vk::ImageLayout::eUndefined)
 				.setNewLayout(vk::ImageLayout::eGeneral)
 				.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
 				.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
 				.setImage(m_TextureImage)
-				.setSubresourceRange(vk::ImageSubresourceRange()
-					.setAspectMask(vk::ImageAspectFlagBits::eColor)
-					.setBaseMipLevel(0)
-					.setLevelCount(1)
-					.setBaseArrayLayer(0)
-					.setLayerCount(1)
-				)
+				.setSubresourceRange(subresourceRange)
 		};
+		cmd.pipelineBarrier2(vk::DependencyInfo().setImageMemoryBarriers(toTransfer));
 
-		cmdTransBuf.pipelineBarrier2(vk::DependencyInfo()
-			.setImageMemoryBarriers(imageMemoryBarrierBegin)
-		);
-
-		cmdTransBuf.copyBufferToImage(
+		cmd.copyBufferToImage(
 			stagingBuffer,
 			m_TextureImage,
 			vk::ImageLayout::eGeneral,
@@ -751,119 +756,89 @@ namespace OWC::Graphics
 					.setMipLevel(0)
 					.setBaseArrayLayer(0)
 					.setLayerCount(1))
-				.setImageOffset(vk::Offset3D{ 0, 0, 0 })
-				.setImageExtent(vk::Extent3D{
-					m_Width,
-					m_Height,
-					1
-				})
-			);
+				.setImageOffset({ 0, 0, 0 })
+				.setImageExtent({ m_Width, m_Height, 1 }));
 
-		const std::array imageMemoryBarrierEnd = {
-			vk::ImageMemoryBarrier2()
-				.setSrcStageMask(vk::PipelineStageFlagBits2::eTransfer)
-				.setDstStageMask(vk::PipelineStageFlagBits2::eTopOfPipe)
-				.setSrcAccessMask(vk::AccessFlagBits2::eTransferWrite)
-				.setDstAccessMask(vk::AccessFlagBits2::eNone)
-				.setOldLayout(vk::ImageLayout::eGeneral)
-				.setNewLayout(vk::ImageLayout::eGeneral)
-				.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-				.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-				.setImage(m_TextureImage)
-				.setSubresourceRange(vk::ImageSubresourceRange()
-					.setAspectMask(vk::ImageAspectFlagBits::eColor)
-					.setBaseMipLevel(0)
-					.setLevelCount(1)
-					.setBaseArrayLayer(0)
-					.setLayerCount(1)
-				)
-		};
-
-		cmdTransBuf.pipelineBarrier2(vk::DependencyInfo()
-			.setImageMemoryBarriers(imageMemoryBarrierEnd)
-		);
-
-		SetCurrentAccessFlags(vk::AccessFlagBits2::eTransferWrite);
-		SetCurrentImageLayout(vk::ImageLayout::eGeneral);
-		SetCurrentPipelineStageFlags(vk::PipelineStageFlagBits2::eTransfer);
-
-		 if (const auto cmdTransBufEndResult = cmdTransBuf.end(); !cmdTransBufEndResult)
-			Log<LogLevel::Critical>("Failed to end Vulkan single-time transfer command buffer: {}", vk::to_string(cmdTransBufEndResult.error()));
-
-		//auto semaphore = vkCore.GetSingleSemaphore();
-
-		const auto cmdTransferSubmitInfo = vk::CommandBufferSubmitInfo()
-			.setCommandBuffer(cmdTransBuf);
-
-		/*
-		const auto signalSemaphoreTransferInfo = vk::SemaphoreSubmitInfo()
-			//.setSemaphore(semaphore)
-			.setStageMask(vk::PipelineStageFlagBits2::eAllTransfer);
-		*/
+		if (const auto endResult = cmd.end(); !endResult) {
+			Log<LogLevel::Critical>("Failed to end Vulkan single-time transfer command buffer: {}", vk::to_string(endResult.error()));
+			vkCore.ReturnTransferPoolToken(token);
+			return;
+		}
 
 		const auto fence = device.createFence(vk::FenceCreateInfo());
-		if (!fence)
-			Log<LogLevel::Critical>("Failed to create fence for transfer command buffer submission. Error: {}", vk::to_string(fence.error()));
+		if (!fence) {
+			Log<LogLevel::Critical>("Failed to create fence for transfer command buffer submission: {}", vk::to_string(fence.error()));
+			vkCore.ReturnTransferPoolToken(token);
+			return;
+		}
 
-		const auto submitTransferInfo = vk::SubmitInfo2()
-			.setCommandBufferInfos(cmdTransferSubmitInfo);
-			//.setSignalSemaphoreInfos(signalSemaphoreTransferInfo);
-		if (const auto submitTransferResult = vkCore.SubmitTransferCommandBuffer(submitTransferInfo, *fence.value()); !submitTransferResult)
-			Log<LogLevel::Critical>("Failed to submit transfer command buffer. Error: {}", vk::to_string(submitTransferResult.error()));
-		vkCore.ReturnTransferPoolToken(token);
+		const auto cmdInfo = vk::CommandBufferSubmitInfo().setCommandBuffer(cmd);
+		const auto submitInfo = vk::SubmitInfo2().setCommandBufferInfos(cmdInfo);
+		if (const auto submitResult = vkCore.SubmitTransferCommandBuffer(submitInfo, *fence.value()); !submitResult) {
+			Log<LogLevel::Critical>("Failed to submit transfer command buffer: {}", vk::to_string(submitResult.error()));
+			vkCore.ReturnTransferPoolToken(token);
+			return;
+		}
 
-		if (device.waitForFences(*fence.value(), VK_TRUE, UINT64_MAX) != vk::Result::eSuccess)
+		if (device.waitForFences(*fence.value(), vk::True, UINT64_MAX) != vk::Result::eSuccess)
 			Log<LogLevel::Critical>("Failed to wait for transfer finished fence");
 
-		/*
-		auto cmdGraphicsBuf = vkCore.GetSingleTimeGraphicsCommandBuffer();
-		cmdGraphicsBuf.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
-		const std::array graphicsImageBuffer = {
-			vk::ImageMemoryBarrier2()
-				.setSrcStageMask(vk::PipelineStageFlagBits2::eNone)
-				.setDstStageMask(vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eBottomOfPipe)
-				.setSrcAccessMask(vk::AccessFlagBits2::eNone)
-				.setDstAccessMask(vk::AccessFlagBits2::eShaderRead)
-				.setOldLayout(vk::ImageLayout::eTransferDstOptimal)
-				.setNewLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
-				.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-				.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-				.setImage(m_TextureImage)
-				.setSubresourceRange(vk::ImageSubresourceRange()
-					.setAspectMask(vk::ImageAspectFlagBits::eColor)
-					.setBaseMipLevel(0)
-					.setLevelCount(1)
-					.setBaseArrayLayer(0)
-					.setLayerCount(1)
-				)
-		};
-		cmdGraphicsBuf.pipelineBarrier2(vk::DependencyInfo()
-			.setImageMemoryBarriers(graphicsImageBuffer)
-		);
-		cmdGraphicsBuf.end();
+		vkCore.ReturnTransferPoolToken(token);
 
-		const auto cmdInfo = vk::CommandBufferSubmitInfo().setCommandBuffer(cmdGraphicsBuf);
-		const auto semaphoreInfo = vk::SemaphoreSubmitInfo()
-			.setSemaphore(semaphore)
-			.setStageMask(vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eBottomOfPipe);
-		const auto submitGraphicsInfo = vk::SubmitInfo2()
-			.setCommandBufferInfos(cmdInfo)
-			.setWaitSemaphoreInfos(semaphoreInfo);
-		vkCore.GetGraphicsQueue().submit2(submitGraphicsInfo);
-		*/
-
-		//VulkanCore::GetInstance().AddVulkanEndOfFrameCleanUpFunction([cmdTransBuf = std::move(cmdTransBuf), /*cmdGraphicsBuf, semaphore,*/ stagingBuffer = std::move(stagingBuffer)]() -> void {});
+		SetCurrentImageLayout(vk::ImageLayout::eGeneral);
+		SetCurrentPipelineStageFlags(vk::PipelineStageFlagBits2::eNone);
+		SetCurrentAccessFlags(vk::AccessFlagBits2::eNone);
 	}
 
 	void VulkanStorageImage::InitializeTexture()
 	{
 		const auto& vkCore = VulkanCore::GetInstance();
 		const auto& device = vkCore.GetDevice();
+		const auto& pDevice = vkCore.GetPhysicalDev();
 		const auto& allocator = vkCore.GetVulkanMemoryAllocator();
 
 		const auto& queueIndices = vkCore.GetAllUniqueQueuesIndices();
 
-		const auto createInfo = vk::ImageCreateInfo()
+		const auto getFormatSupports = [&](const vk::FormatFeatureFlags feat) noexcept -> bool {
+			const vk::FormatProperties props = pDevice.getFormatProperties(m_Format);
+			return (props.optimalTilingFeatures & feat) == feat;
+		};
+
+		const bool hasDepth   = vk::hasDepthComponent(m_Format);
+		const bool hasStencil = vk::hasStencilComponent(m_Format);
+		const bool isDepthStencil = hasDepth || hasStencil;
+
+		vk::ImageAspectFlags aspect{};
+		if (hasDepth)   aspect |= vk::ImageAspectFlagBits::eDepth;
+		if (hasStencil) aspect |= vk::ImageAspectFlagBits::eStencil;
+		if (!aspect)    aspect  = vk::ImageAspectFlagBits::eColor;
+
+		vk::ImageUsageFlags usage = vk::ImageUsageFlagBits::eTransferSrc |
+									vk::ImageUsageFlagBits::eTransferDst |
+									vk::ImageUsageFlagBits::eSampled;
+
+		if (isDepthStencil) {
+			usage |= vk::ImageUsageFlagBits::eDepthStencilAttachment;
+
+			m_CurrentLayout             = vk::ImageLayout::eDepthStencilAttachmentOptimal;
+			m_CurrentPipelineStageFlags = vk::PipelineStageFlagBits2::eEarlyFragmentTests |
+										  vk::PipelineStageFlagBits2::eLateFragmentTests;
+			m_CurrentAccessFlags        = vk::AccessFlagBits2::eDepthStencilAttachmentRead |
+										  vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
+		} else {
+			usage |= vk::ImageUsageFlagBits::eColorAttachment;
+			if (getFormatSupports(vk::FormatFeatureFlagBits::eStorageImage))
+				usage |= vk::ImageUsageFlagBits::eStorage;
+
+			// Keep the layout/stage/access the caller asked for (CreateStorageImage defaults to General).
+			// Static render passes record their barriers once, so the starting layout must be the one
+			// the frame's last transition returns the image to, or the recorded old layout is wrong from frame 2 on.
+		}
+
+		// Concurrent sharing requires at least 2 distinct queue families
+		const bool concurrent = queueIndices.size() > 1;
+
+		auto createInfo = vk::ImageCreateInfo()
 			.setImageType(vk::ImageType::e2D)
 			.setFormat(m_Format)
 			.setExtent(vk::Extent3D()
@@ -874,10 +849,11 @@ namespace OWC::Graphics
 			.setArrayLayers(1)
 			.setSamples(vk::SampleCountFlagBits::e1)
 			.setTiling(vk::ImageTiling::eOptimal)
-			.setUsage(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eStorage)
-			.setSharingMode(vk::SharingMode::eConcurrent)
-			.setInitialLayout(vk::ImageLayout::eUndefined)
-			.setQueueFamilyIndices(queueIndices);
+			.setUsage(usage)
+			.setSharingMode(concurrent ? vk::SharingMode::eConcurrent : vk::SharingMode::eExclusive)
+			.setInitialLayout(vk::ImageLayout::eUndefined);
+		if (concurrent)
+			createInfo.setQueueFamilyIndices(queueIndices);
 
 		constexpr auto vmaCreateInfo = vma::AllocationCreateInfo()
 			.setUsage(vma::MemoryUsage::eAutoPreferDevice)
@@ -885,26 +861,32 @@ namespace OWC::Graphics
 
 		// Create image
 		auto imageResult = allocator.createImage(createInfo, vmaCreateInfo);
-		if (!imageResult)
+		if (!imageResult) {
 			Log<LogLevel::Critical>("Failed to create Vulkan storage image: {}", vk::to_string(imageResult.error()));
+			return;
+		}
 		m_TextureImage = std::move(imageResult).value();
+
+		const auto subresourceRange = vk::ImageSubresourceRange()
+			.setAspectMask(aspect)
+			.setBaseMipLevel(0)
+			.setLevelCount(1)
+			.setBaseArrayLayer(0)
+			.setLayerCount(1);
 
 		// Create image view
 		auto imageViewResult = device.createImageView(vk::ImageViewCreateInfo()
 			.setImage(m_TextureImage)
 			.setViewType(vk::ImageViewType::e2D)
 			.setFormat(m_Format)
-			.setSubresourceRange(vk::ImageSubresourceRange()
-				.setAspectMask(vk::ImageAspectFlagBits::eColor)
-				.setBaseMipLevel(0)
-				.setLevelCount(1)
-				.setBaseArrayLayer(0)
-				.setLayerCount(1)));
-		if (!imageViewResult)
+			.setSubresourceRange(subresourceRange));
+		if (!imageViewResult) {
 			Log<LogLevel::Critical>("Failed to create Vulkan storage image view: {}", vk::to_string(imageViewResult.error()));
+			return;
+		}
 		m_TextureImageView = std::move(imageViewResult).value();
 
-		const f32 maxAnisotropy = vkCore.GetPhysicalDev().getProperties().limits.maxSamplerAnisotropy;
+		const f32 maxAnisotropy = pDevice.getProperties().limits.maxSamplerAnisotropy;
 
 		// Create sampler
 		auto samplerResult = device.createSampler(vk::SamplerCreateInfo()
@@ -923,16 +905,19 @@ namespace OWC::Graphics
 			.setMipLodBias(0.0f)
 			.setMinLod(0.0f)
 			.setMaxLod(0.0f));
-		if (!samplerResult)
+		if (!samplerResult) {
 			Log<LogLevel::Critical>("Failed to create Vulkan storage image sampler: {}", vk::to_string(samplerResult.error()));
+			return;
+		}
 		m_TextureSampler = std::move(samplerResult).value();
 
 		const auto& cmd = vkCore.GetSingleTimeGraphicsCommandBuffer();
-		if (const auto cmdBeginResult = cmd.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit)); !cmdBeginResult)
+		if (const auto cmdBeginResult = cmd.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit)); !cmdBeginResult) {
 			Log<LogLevel::Critical>("Failed to begin Vulkan single-time graphics command buffer: {}", vk::to_string(cmdBeginResult.error()));
+			return;
+		}
 
-
-		const std::array graphicsImageBuffer = {
+		const std::array barriers = {
 			vk::ImageMemoryBarrier2()
 				.setSrcStageMask(vk::PipelineStageFlagBits2::eNone)
 				.setDstStageMask(m_CurrentPipelineStageFlags)
@@ -943,31 +928,29 @@ namespace OWC::Graphics
 				.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
 				.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
 				.setImage(*m_TextureImage)
-				.setSubresourceRange(vk::ImageSubresourceRange()
-					.setAspectMask(vk::ImageAspectFlagBits::eColor)
-					.setBaseMipLevel(0)
-					.setLevelCount(1)
-					.setBaseArrayLayer(0)
-					.setLayerCount(1)
-				)
+				.setSubresourceRange(subresourceRange)
 		};
-		cmd.pipelineBarrier2(vk::DependencyInfo()
-			.setImageMemoryBarriers(graphicsImageBuffer)
-		);
+		cmd.pipelineBarrier2(vk::DependencyInfo().setImageMemoryBarriers(barriers));
 
-		if (const auto cmdEndResult = cmd.end(); !cmdEndResult)
+		if (const auto cmdEndResult = cmd.end(); !cmdEndResult) {
 			Log<LogLevel::Critical>("Failed to end Vulkan single-time graphics command buffer: {}", vk::to_string(cmdEndResult.error()));
+			return;
+		}
 
 		const auto fence = device.createFence(vk::FenceCreateInfo());
-		if (!fence)
-			Log<LogLevel::Critical>("Failed to create fence for transfer command buffer submission. Error: {}", vk::to_string(fence.error()));
+		if (!fence) {
+			Log<LogLevel::Critical>("Failed to create fence for layout transition submission: {}", vk::to_string(fence.error()));
+			return;
+		}
+
 		const auto cmdInfo = vk::CommandBufferSubmitInfo().setCommandBuffer(cmd);
-		const auto submitGraphicsInfo = vk::SubmitInfo2()
-			.setCommandBufferInfos(cmdInfo);
-		if (const auto submitGraphicsResult = vkCore.GetGraphicsQueue().submit2(submitGraphicsInfo, *fence.value()); !submitGraphicsResult)
-			Log<LogLevel::Critical>("Failed to submit transfer command buffer: {}", vk::to_string(submitGraphicsResult.error()));
-		if (device.waitForFences(*fence.value(), VK_TRUE, UINT64_MAX) != vk::Result::eSuccess)
-			Log<LogLevel::Critical>("Failed to wait for transfer finished fence");
+		const auto submitInfo = vk::SubmitInfo2().setCommandBufferInfos(cmdInfo);
+		if (const auto submitResult = vkCore.GetGraphicsQueue().submit2(submitInfo, *fence.value()); !submitResult) {
+			Log<LogLevel::Critical>("Failed to submit layout transition command buffer: {}", vk::to_string(submitResult.error()));
+			return;
+		}
+		if (device.waitForFences(*fence.value(), vk::True, UINT64_MAX) != vk::Result::eSuccess)
+			Log<LogLevel::Critical>("Failed to wait for layout transition fence");
 	}
 
 	//--------------------------------------------------------
@@ -1315,7 +1298,7 @@ namespace OWC::Graphics
 
 		const auto& queueIndices = vkCore.GetAllUniqueQueuesIndices();
 
-		constexpr auto bufferUsageInfo2 = vk::BufferUsageFlags2CreateInfo()
+		static constexpr auto bufferUsageInfo2 = vk::BufferUsageFlags2CreateInfo{}
 			.setUsage(
 				vk::BufferUsageFlagBits2::eTransferDst |
 				vk::BufferUsageFlagBits2::eUniformBuffer |
@@ -1327,16 +1310,17 @@ namespace OWC::Graphics
 				vk::BufferUsageFlagBits2::eShaderDeviceAddress |
 				vk::BufferUsageFlagBits2::eAccelerationStructureBuildInputReadOnlyKHR |
 				vk::BufferUsageFlagBits2::eAccelerationStructureStorageKHR |
-				vk::BufferUsageFlagBits2::eShaderBindingTableKHR
+				vk::BufferUsageFlagBits2::eShaderBindingTableKHR |
+				vk::BufferUsageFlagBits2::eIndirectBuffer
 			);
 
-		const auto bufferInfo = vk::BufferCreateInfo()
+		const auto bufferInfo = vk::BufferCreateInfo{}
 			.setPNext(&bufferUsageInfo2)
 			.setSize(bufferSize)
 			.setSharingMode(vk::SharingMode::eConcurrent)
 			.setQueueFamilyIndices(queueIndices);
 
-		const vma::AllocationCreateInfo allocInfo = vma::AllocationCreateInfo()
+		const auto allocInfo = vma::AllocationCreateInfo{}
 			.setMinAlignment(alignment)
 			.setUsage(vma::MemoryUsage::eGpuOnly)
 			.setFlags(vma::AllocationCreateFlagBits::eCanAlias);
@@ -1349,40 +1333,37 @@ namespace OWC::Graphics
 		m_BufferDeviceAddress = vkCore.GetDevice().getBufferAddress(vk::BufferDeviceAddressInfo().setBuffer(*m_Buffer));
 	}
 
-	void VulkanGeneralBuffer::UpdateBufferDataImpl(const u8* data, uSize count, uSize offset)
+	void VulkanGeneralBuffer::UpdateBufferDataImpl(const std::span<const std::byte> data, uSize offset)
 	{
-		if (data == nullptr)
+		if (data.empty())
 		{
-			Log<LogLevel::Error>("Data pointer is null in VulkanGeneralBuffer::UpdateBufferDataImpl");
+			Log<LogLevel::Error>("Data is empty VulkanGeneralBuffer::UpdateBufferDataImpl");
 			return;
 		}
-
-		if (count == 0)
-			count = m_BufferSize;
 
 		const auto& vkCore = VulkanCore::GetInstance();
 		const auto& device = vkCore.GetDevice();
 		const auto& allocator = vkCore.GetVulkanMemoryAllocator();
 
 		// Create staging buffer
-		const vk::DeviceSize bufferSize = count;
+		const vk::DeviceSize bufferSize = data.size_bytes();
 
-		const auto bufferCreateInfo = vk::BufferCreateInfo()
+		const auto bufferCreateInfo = vk::BufferCreateInfo{}
 			.setSize(bufferSize)
 			.setUsage(vk::BufferUsageFlagBits::eTransferSrc)
 			.setSharingMode(vk::SharingMode::eExclusive);
 
-		constexpr auto allocationCreateInfo = vma::AllocationCreateInfo()
+		static constexpr auto allocationCreateInfo = vma::AllocationCreateInfo{}
 			.setUsage(vma::MemoryUsage::eAuto)
 			.setFlags(vma::AllocationCreateFlagBits::eHostAccessSequentialWrite | vma::AllocationCreateFlagBits::eMapped);
 
 		vma::AllocationInfo allocInfo;
-		auto bufferResult = allocator.createBuffer(bufferCreateInfo, allocationCreateInfo, vk::Optional(allocInfo));
+		auto bufferResult = allocator.createBuffer(bufferCreateInfo, allocationCreateInfo, vk::Optional{ allocInfo });
 		if (!bufferResult)
 			Log<LogLevel::Critical>("Failed to create Vulkan staging buffer: {}", vk::to_string(bufferResult.error()));
 		const auto& stagingBuffer = bufferResult.value();
 
-		std::memcpy(allocInfo.pMappedData, data, bufferSize);
+		std::memcpy(allocInfo.pMappedData, data.data(), bufferSize);
 
 		const auto token = vkCore.GetTransferPoolToken();
 		auto cmdTransBuf = vkCore.GetSingleTimeTransferCommandBuffer(token);

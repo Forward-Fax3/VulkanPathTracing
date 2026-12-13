@@ -305,7 +305,33 @@ namespace OWC::Graphics
 
 
 
-	VulkanShader::VulkanShader(const std::span<const ShaderData>& shaderDatas, const std::span<const VertexBindings>& vertexBindings, const std::span<const VertexAttributes>& vertexAttributes)
+	vk::CompareOp VulkanShader::ConvertToVulkanCompareOp(const CompareOp compareOp)
+	{
+		switch (compareOp)
+		{
+		case CompareOp::Never:
+			return vk::CompareOp::eNever;
+		case CompareOp::Less:
+			return vk::CompareOp::eLess;
+		case CompareOp::Equal:
+			return vk::CompareOp::eEqual;
+		case CompareOp::LessOrEqual:
+			return vk::CompareOp::eLessOrEqual;
+		case CompareOp::Greater:
+			return vk::CompareOp::eGreater;
+		case CompareOp::NotEqual:
+			return vk::CompareOp::eNotEqual;
+		case CompareOp::GreaterOrEqual:
+			return vk::CompareOp::eGreaterOrEqual;
+		case CompareOp::Always:
+			return vk::CompareOp::eAlways;
+		default:
+			Log<LogLevel::Error>("VulkanShader::ConvertToVulkanCompareOp: Unknown compare op provided: {}!", std::to_underlying(compareOp));
+			return vk::CompareOp::eAlways;
+		}
+	}
+
+	VulkanShader::VulkanShader(const std::span<const ShaderData>& shaderDatas, const std::span<const VertexBindings>& vertexBindings, const std::span<const VertexAttributes>& vertexAttributes, const PipelineAttachments& attachments)
 	{
 		Log<LogLevel::Trace>("VulkanShader::VulkanShader: Creating Vulkan shader with {} shader stages.", shaderDatas.size());
 
@@ -330,10 +356,10 @@ namespace OWC::Graphics
 			vulkanShaderDatas.push_back(ProcessShaderData(shaderData, srcToShaderModuleMap));
 		}
 
-		CreateVulkanPipeline(vulkanShaderDatas, srcToShaderModuleMap, vertexBindings, vertexAttributes);
+		CreateVulkanPipeline(vulkanShaderDatas, srcToShaderModuleMap, vertexBindings, vertexAttributes, attachments);
 	}
 
-	void VulkanShader::CreateVulkanPipeline(const std::span<VulkanShaderData>& vulkanShaderDatas, const std::map<const std::span<const u32>*, vk::ShaderModuleCreateInfo>& srcToShaderModulesMap, const std::span<const VertexBindings>& vertexBindings, const std::span<const VertexAttributes>& vertexAttributes)
+	void VulkanShader::CreateVulkanPipeline(const std::span<VulkanShaderData>& vulkanShaderDatas, const std::map<const std::span<const u32>*, vk::ShaderModuleCreateInfo>& srcToShaderModulesMap, const std::span<const VertexBindings>& vertexBindings, const std::span<const VertexAttributes>& vertexAttributes, const PipelineAttachments& attachments)
 	{
 		const auto& app = Application::GetConstInstance();
 
@@ -419,9 +445,11 @@ namespace OWC::Graphics
 			.setSampleShadingEnable(vk::False)
 			.setRasterizationSamples(vk::SampleCountFlagBits::e1);
 
-		constexpr auto colorBlendAttachment = vk::PipelineColorBlendAttachmentState()
-			.setColorWriteMask(vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
-				vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA)
+		constexpr auto colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+			vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA;
+
+		constexpr auto alphaBlendAttachment = vk::PipelineColorBlendAttachmentState()
+			.setColorWriteMask(colorWriteMask)
 			.setBlendEnable(vk::True)
 			.setSrcColorBlendFactor(vk::BlendFactor::eSrcAlpha)
 			.setDstColorBlendFactor(vk::BlendFactor::eOneMinusSrcAlpha)
@@ -430,12 +458,52 @@ namespace OWC::Graphics
 			.setDstAlphaBlendFactor(vk::BlendFactor::eOneMinusSrcAlpha)
 			.setAlphaBlendOp(vk::BlendOp::eAdd);
 
+		constexpr auto opaqueAttachment = vk::PipelineColorBlendAttachmentState()
+			.setColorWriteMask(colorWriteMask)
+			.setBlendEnable(vk::False);
+
+		// one blend state and one format per colour attachment, in attachment order
+		std::vector<vk::PipelineColorBlendAttachmentState> colorBlendAttachments;
+		std::vector<vk::Format> colorAttachmentFormats;
+		if (attachments.colourAttachments.empty())
+		{
+			colorBlendAttachments.emplace_back(alphaBlendAttachment);
+			colorAttachmentFormats.emplace_back(VulkanCore::GetInstance().GetSwapchainImageFormat());
+		}
+		else
+		{
+			colorBlendAttachments.reserve(attachments.colourAttachments.size());
+			colorAttachmentFormats.reserve(attachments.colourAttachments.size());
+			for (const auto& [format, blendEnabled] : attachments.colourAttachments)
+			{
+				colorBlendAttachments.emplace_back(blendEnabled ? alphaBlendAttachment : opaqueAttachment);
+				colorAttachmentFormats.emplace_back(ConvertFormatToVulkanFormat(format));
+			}
+		}
+
 		const auto colorBlending = vk::PipelineColorBlendStateCreateInfo()
 			.setLogicOpEnable(vk::False)
-			.setAttachments(colorBlendAttachment);
+			.setAttachments(colorBlendAttachments);
 
-		const auto pipelineRenderingInfo = vk::PipelineRenderingCreateInfo()
-			.setColorAttachmentFormats(VulkanCore::GetInstance().GetSwapchainImageFormat());
+		auto pipelineRenderingInfo = vk::PipelineRenderingCreateInfo()
+			.setColorAttachmentFormats(colorAttachmentFormats);
+
+		auto depthStencil = vk::PipelineDepthStencilStateCreateInfo()
+			.setDepthTestEnable(vk::False)
+			.setDepthWriteEnable(vk::False)
+			.setDepthCompareOp(vk::CompareOp::eAlways)
+			.setDepthBoundsTestEnable(vk::False)
+			.setStencilTestEnable(vk::False);
+
+		if (attachments.depthAttachment.has_value())
+		{
+			const auto& [format, compareOp, depthWrite] = attachments.depthAttachment.value();
+			pipelineRenderingInfo.setDepthAttachmentFormat(ConvertFormatToVulkanFormat(format));
+			depthStencil
+				.setDepthTestEnable(vk::True)
+				.setDepthWriteEnable(depthWrite ? vk::True : vk::False)
+				.setDepthCompareOp(ConvertToVulkanCompareOp(compareOp));
+		}
 
 		std::vector<vk::DescriptorSetLayoutBinding> bindings;
 
@@ -479,6 +547,7 @@ namespace OWC::Graphics
 			.setPRasterizationState(&rasterizer)
 			.setPMultisampleState(&multisampling)
 			.setPColorBlendState(&colorBlending)
+			.setPDepthStencilState(&depthStencil)
 			.setPDynamicState(&dynamicStateCreateInfo)
 			.setLayout(GetPipelineLayout())
 			.setSubpass(0);

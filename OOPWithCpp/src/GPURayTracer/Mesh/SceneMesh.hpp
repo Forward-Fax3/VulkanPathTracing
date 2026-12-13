@@ -18,7 +18,22 @@ namespace OWC
         u64 indicesOffset = 0;
         u64 vertexOffset = 0;
         u32 materialIndex = 0;
-        u32 is32BitIndices = 0;
+    };
+
+    struct GPUDrawData
+    {
+        Mat4 model;
+        u32 geometryIndex;
+        u32 pad[3];
+    };
+
+    struct PrimitiveRange
+    {
+        u32 firstIndex = 0;
+        u32 indexCount = 0;
+        i32 vertexOffset = 0;
+        u32 materialIndex = 0;
+        u32 geometryIndex = 0;
     };
 
     struct GPUMaterialData
@@ -90,7 +105,16 @@ namespace OWC
         SceneMesh(SceneMesh&&) noexcept = delete;
         SceneMesh& operator=(SceneMesh&&) noexcept = delete;
 
-        static std::unique_ptr<SceneMesh> CreateFromGLTFModelWithMeshIndex(const tg3_model& gltfMesh, i32 meshIndex, u32 customInstancesIndex, const std::unordered_map<uSize, uSize>& gltfBufferPosToIndicesOffset, uSize verticesBufferOffset, const std::shared_ptr<Graphics::GeneralBuffer>& GPUBuffer, std::vector<GPUData>& GPUData, std::vector<Vec3p>& verticesPos, std::vector<VertexData>& verticesData);
-        static std::unique_ptr<SceneMesh> CreateFromAssimpSceneWithMeshIndex(const aiScene& scene, const std::unordered_map<aiFace*, u64>& assimpFacePtrToGPUOffset, u32 meshIndex, uSize vertexDataOffset, u32 customInstancesIndex, const std::shared_ptr<Graphics::GeneralBuffer>& GPUBuffer, std::vector<GPUData>& GPUData, std::vector<Vec3p>& verticesPos, std::vector<VertexData>& verticesData);
+        [[nodiscard]] virtual std::span<const std::byte> GetDrawIndexedIndirectCommands() const noexcept = 0;
+        [[nodiscard]] virtual std::span<const u32> GetCommandGeometryIndices() const noexcept = 0;
+        // 1 if the template command's geometry is eOpaque in the BLAS (and for placeholders), 0 if it needs the alpha-tested pipeline
+        [[nodiscard]] virtual std::span<const u8> GetCommandIsOpaque() const noexcept = 0;
+
+        virtual void AddIndexedIndirectDraw(u32 numOfPrimitives, u32 indexedIndirectDrawsIndex) = 0;
+
+        static uSize GetIndirectDrawStructSize();
+
+        static std::unique_ptr<SceneMesh> CreateFromGLTFModelWithMeshIndex(const tg3_model& gltfMesh, i32 meshIndex, u32 customInstancesIndex, u32 indexedIndirectDrawsIndex, const std::unordered_map<uSize, uSize>& gltfBufferPosToIndicesOffset, uSize verticesBufferOffset, const std::shared_ptr<Graphics::GeneralBuffer>& GPUBuffer, std::vector<GPUData>& GPUData, std::vector<Vec3p>& verticesPos, std::vector<VertexData>& verticesData);
+        static std::unique_ptr<SceneMesh> CreateFromAssimpSceneWithMeshIndex(const aiScene& scene, const std::unordered_map<aiFace*, u64>& assimpFacePtrToGPUOffset, u32 meshIndex, uSize vertexDataOffset, u32 customInstancesIndex, u32 indexedIndirectDrawsIndex, const std::shared_ptr<Graphics::GeneralBuffer>& GPUBuffer, std::vector<GPUData>& GPUData, std::vector<Vec3p>& verticesPos, std::vector<VertexData>& verticesData);
     };
 } // OWC

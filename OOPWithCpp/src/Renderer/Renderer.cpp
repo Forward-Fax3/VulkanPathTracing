@@ -81,6 +81,11 @@ namespace OWC::Graphics
 		data->BeginRasterPass();
 	}
 
+	void Renderer::BeginRasterPass(const std::shared_ptr<RenderPassData>& data, const std::span<const RenderAttachment> attributeDatas, const std::shared_ptr<TextureImage>& depthImage, const Vec2u32 resolution)
+	{
+		data->BeginRasterPass(attributeDatas, depthImage, resolution);
+	}
+
 	void Renderer::PushConstant(const std::shared_ptr<RenderPassData>& data, const BaseShader& shader, const uSize size, const void* dataPtr)
 	{
 		data->PushConstant(shader, size, dataPtr);
@@ -111,6 +116,11 @@ namespace OWC::Graphics
 		data->Draw(vertexCount, instanceCount, firstVertex, firstInstance);
 	}
 
+	void Renderer::DrawIndexedIndirect(const std::shared_ptr<RenderPassData>& data, const std::shared_ptr<GeneralBuffer>& indirectBuffer, const u32 indirectBufferOffset, const u32 indirectBufferCount)
+	{
+		data->DrawIndexedIndirect(indirectBuffer, indirectBufferOffset, indirectBufferCount);
+	}
+
 	void Renderer::RayTrace(const std::shared_ptr<RenderPassData>& data, const BaseShader& shader, const u32 width, const u32 height, const u32 depth)
 	{
 		data->RayTrace(shader, width, height, depth);
@@ -119,6 +129,11 @@ namespace OWC::Graphics
 	void Renderer::PipelineBind(const std::shared_ptr<RenderPassData>& data, const BaseShader& shader)
 	{
 		data->AddPipeline(shader);
+	}
+
+	void Renderer::IndexBufferBind(const std::shared_ptr<RenderPassData>& data, const std::shared_ptr<GeneralBuffer>& buffer, const uSize offset)
+	{
+		data->IndexBufferBind(buffer, offset);
 	}
 
 	void Renderer::EndRasterPass(const std::shared_ptr<RenderPassData>& data)

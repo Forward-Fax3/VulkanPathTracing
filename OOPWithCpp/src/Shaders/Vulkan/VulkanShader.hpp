@@ -54,7 +54,7 @@ namespace OWC::Graphics
 	class VulkanShader final : public VulkanBaseShader
 	{
 	public:
-		explicit VulkanShader(const std::span<const ShaderData>& shaderDatas, const std::span<const VertexBindings>& vertexBindings, const std::span<const VertexAttributes>& vertexAttributes);
+		explicit VulkanShader(const std::span<const ShaderData>& shaderDatas, const std::span<const VertexBindings>& vertexBindings, const std::span<const VertexAttributes>& vertexAttributes, const PipelineAttachments& attachments = {});
 		VulkanShader(VulkanShader&) = delete;
 		VulkanShader& operator=(VulkanShader&) = delete;
 		VulkanShader(VulkanShader&&) noexcept = delete;
@@ -69,7 +69,8 @@ namespace OWC::Graphics
 		void BindTLAS(u32, const std::shared_ptr<BaseTLAS>&) override { Log<LogLevel::Error>("VulkanShader::BindTLAS: TLAS can only be bound to ray tracing shaders! For this shader type please use VulkanRayTracingShader."); }
 
 	private:
-		void CreateVulkanPipeline(const std::span<VulkanShaderData>& vulkanShaderDatas, const std::map<const std::span<const u32>*, vk::ShaderModuleCreateInfo>& srcToShaderModulesMap, const std::span<const VertexBindings>& vertexBindings, const std::span<const VertexAttributes>& vertexAttributes);
+		void CreateVulkanPipeline(const std::span<VulkanShaderData>& vulkanShaderDatas, const std::map<const std::span<const u32>*, vk::ShaderModuleCreateInfo>& srcToShaderModulesMap, const std::span<const VertexBindings>& vertexBindings, const std::span<const VertexAttributes>& vertexAttributes, const PipelineAttachments& attachments);
+		[[nodiscard]] static vk::CompareOp ConvertToVulkanCompareOp(CompareOp compareOp);
 
 	private:
 		vk::raii::Pipeline m_Pipeline = nullptr;

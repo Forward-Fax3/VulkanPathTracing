@@ -6,7 +6,14 @@ struct GeometryDescriptor
     uint64_t indicesOffset;
     uint64_t vertexOffset;
     uint materialIndex;
-    uint is32BitIndices;
+}
+
+// Mirrors GPUDrawData in SceneMesh.hpp (80 bytes). One per indirect draw, indexed by firstInstance.
+struct DrawData
+{
+    float4x4 model;     // uploaded transposed, use as mul(float4(p, 1.0f), model) like the camera matrices
+    uint geometryIndex; // into GeometryDescriptor; ~0u for placeholder draws, which have no indices
+    uint pad[3];
 }
 
 struct MaterialData

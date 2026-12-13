@@ -9,6 +9,7 @@
 
 #include "SceneMesh.hpp"
 #include <filesystem>
+#include <ranges>
 #include <span>
 
 #include "assimp/DefaultLogger.hpp"
@@ -105,8 +106,9 @@ namespace OWC
         uSize materialBufferSize = scene.mNumMaterials * sizeof(GPUMaterialData);
         constexpr uSize indicesDataOffset = 0;
         const uSize verticesPosDataOffset = alignUp(indicesDataOffset + indicesDataSize, alignof(Vec3p));
-        const uSize verticesDataOffset = alignUp(verticesPosDataOffset + verticesPosDataSize, alignof(VertexData));
-        m_LightBufferOffset = alignUp(verticesDataOffset + verticesDataSize, alignof(GPULightData));
+        m_VertexPositionsBufferOffset = verticesPosDataOffset;
+        m_VertexBufferOffset = alignUp(verticesPosDataOffset + verticesPosDataSize, alignof(VertexData));
+        m_LightBufferOffset = alignUp(m_VertexBufferOffset + verticesDataSize, alignof(GPULightData));
         m_GeometryBufferOffset = alignUp(m_LightBufferOffset + lightsBufferSize, alignof(GPUData));
         m_MaterialBufferOffset = alignUp(m_GeometryBufferOffset + geometryBufferSize, alignof(GPUMaterialData));
 
@@ -144,8 +146,54 @@ namespace OWC
         IterateThroughNodes(scene.mRootNode, scene, assimpFacePtrToGPUOffset, verticesPosDataOffset, parentTransform, customInstancesIndex, meshMap, meshIndexes, GPUDatas, verticesPos, verticesData);
 
         m_GPUBuffer->UpdateBufferData(std::bit_cast<u8*>(verticesPos.data()), verticesPosDataSize, verticesPosDataOffset);
-        m_GPUBuffer->UpdateBufferData(std::bit_cast<u8*>(verticesData.data()), verticesDataSize, verticesDataOffset);
+        m_GPUBuffer->UpdateBufferData(std::bit_cast<u8*>(verticesData.data()), verticesDataSize, m_VertexBufferOffset);
         m_GPUBuffer->UpdateBufferData(std::bit_cast<u8*>(GPUDatas.data()), geometryBufferSize, m_GeometryBufferOffset);
+
+        // Opaque commands first, then alpha-tested, so each pipeline draws one contiguous range.
+        // Order doesn't matter otherwise: every command finds its draw data through firstInstance.
+        const uSize commandStride = SceneMesh::GetIndirectDrawStructSize();
+        std::vector<std::byte> commands;
+        std::vector<std::byte> alphaTestedCommands;
+        commands.reserve(m_NumberOfDraws * commandStride);
+        for (const auto& mesh : meshMap | std::views::values)
+        {
+            const auto bytes = mesh->GetDrawIndexedIndirectCommands();
+            const auto isOpaque = mesh->GetCommandIsOpaque();
+
+            // instance copies repeat the template commands in order, so command k uses template k % templateCount
+            for (uSize k = 0; k < bytes.size() / commandStride; k++)
+            {
+                auto& out = isOpaque[k % isOpaque.size()] ? commands : alphaTestedCommands;
+                const auto command = bytes.subspan(k * commandStride, commandStride);
+                out.insert(out.end(), command.begin(), command.end());
+            }
+        }
+        m_OpaqueDrawCount = static_cast<u32>(commands.size() / commandStride);
+        commands.insert(commands.end(), alphaTestedCommands.begin(), alphaTestedCommands.end());
+
+        if (!commands.empty())
+        {
+            m_IndirectBuffer = Graphics::GeneralBuffer::CreateGeneralBuffer(commands.size(), 4);
+            m_IndirectBuffer->UpdateBufferData(commands);
+
+            std::vector<GPUDrawData> drawData;
+            drawData.reserve(m_NumberOfDraws);
+
+            // same order the draw indices were handed out in IterateThroughNodes, so drawData[k] belongs to firstInstance k
+            for (const auto& [transform, meshIndex] : meshIndexes)
+            {
+                const auto& mesh = *meshMap.at(meshIndex);
+                const Mat4 modelTransform = glm::transpose(transform);
+                for (const u32 geometryIndex : mesh.GetCommandGeometryIndices())
+                    drawData.emplace_back(modelTransform, geometryIndex);
+            }
+
+            if (drawData.size() != m_NumberOfDraws)
+                Log<LogLevel::Critical>("Assimp loader: built {} draw data entries but handed out {} draw indices. Draw indices and draw data must be generated in the same node order.", drawData.size(), m_NumberOfDraws);
+            m_DrawDataBuffer = Graphics::GeneralBuffer::CreateGeneralBuffer(drawData.size() * sizeof(GPUDrawData), 16);
+            m_DrawDataBuffer->UpdateBufferData(drawData);
+        }
+
         m_TLAS = BaseTLAS::CreateTopLevelAccelerationStructure(meshMap, meshIndexes);
 
         std::vector<GPULightData> lightData;
@@ -417,11 +465,14 @@ namespace OWC
 
                 if (!meshes.contains(meshIndex))
                 {
-                    meshes.emplace(meshIndex, SceneMesh::CreateFromAssimpSceneWithMeshIndex(scene, assimpFacePtrToGPUOffset, meshIndex, vertexDataOffset, customInstancesIndex, m_GPUBuffer, GPUDatas, verticesPos, verticesData));
+                    meshes.emplace(meshIndex, SceneMesh::CreateFromAssimpSceneWithMeshIndex(scene, assimpFacePtrToGPUOffset, meshIndex, vertexDataOffset, customInstancesIndex, m_NumberOfDraws, m_GPUBuffer, GPUDatas, verticesPos, verticesData));
                     customInstancesIndex++;
                 }
+                else
+                    meshes.at(meshIndex)->AddIndexedIndirectDraw(1, m_NumberOfDraws); // an assimp mesh is always a single primitive
 
                 meshIndexes.emplace_back(parentTransform, meshIndex);
+                m_NumberOfDraws++;
             }
         }
 

@@ -20,11 +20,20 @@ namespace OWC
 
         [[nodiscard]] virtual std::shared_ptr<BaseTLAS>& GetTLAS() = 0;
         [[nodiscard]] virtual uSize GetDeviceMegaBufferPtr() const = 0;
+        [[nodiscard]] virtual const std::shared_ptr<Graphics::GeneralBuffer>& GetDeviceMegaBuffer() const = 0;
+        [[nodiscard]] virtual uSize GetDeviceDrawDataBufferPtr() const = 0;
+        [[nodiscard]] virtual uSize GetDeviceVertexPositionsBufferPtr() const = 0;
         [[nodiscard]] virtual uSize GetDeviceGeometryBufferPtr() const = 0;
         [[nodiscard]] virtual uSize GetDeviceMaterialBufferPtr() const = 0;
-        [[nodiscard]] virtual uSize GetLightBufferPtr() const = 0;
+        [[nodiscard]] virtual uSize GetDeviceLightBufferPtr() const = 0;
         [[nodiscard]] virtual u32 GetNumberOfLights() const = 0;
         [[nodiscard]] virtual std::optional<std::pair<u32, Vec3p>> GetSelectedSunLightIndex() const = 0;
+
+        [[nodiscard]] virtual uSize GetIndexBufferOffsetInU32() const = 0;
+
+        [[nodiscard]] virtual const std::shared_ptr<Graphics::GeneralBuffer>& GetDeviceIndirectBuffer() const = 0;
+        [[nodiscard]] virtual u32 GetOpaqueDrawCount() const = 0;
+        [[nodiscard]] virtual u32 GetAlphaTestedDrawCount() const = 0;
 
         [[nodiscard]] virtual const std::shared_ptr<Graphics::TextureArraySampler>& GetTextureArraySampler() const { return m_EmptyTextureArraySampler; }
         [[nodiscard]] virtual const std::shared_ptr<Graphics::TextureArray>& GetColourTextureArray() const { return m_EmptyTextureArray; }

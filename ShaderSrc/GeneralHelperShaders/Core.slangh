@@ -10,6 +10,22 @@ static const float pi2 = pi * pi;
 static const float oneOverPi = 1.0f / pi;
 static const float oneOverPi2 = 1.0f / pi2;
 
+float Rand(inout uint rngState)
+{
+    // Condensed version of pcg_output_rxs_m_xs_32_32, with simple conversion to floating-point [0,1].
+    rngState = rngState * 747796405 + 1;
+    uint word = ((rngState >> ((rngState >> 28) + 4)) ^ rngState) * 277803737;
+    word = (word >> 22) ^ word;
+    return float(word >> 8) * (1.0f / 16777216.0f);
+}
+
+uint PCGHash(uint v)
+{
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
 void BuildOrthonormalBasis(float3 n, out float3 tangent, out float3 bitangent)
 {
     float sign = n.z >= 0.0 ? 1.0 : -1.0;

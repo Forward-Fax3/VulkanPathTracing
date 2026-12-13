@@ -1,5 +1,6 @@
 #include "Core.slangh"
 #include "gltfData.slangh"
+#include "SharedShaderStructs.slangh"
 #include "BRDF.slangh"
 
 #include "NRD.hlsli"
@@ -20,24 +21,8 @@ struct LightSample
     float cosineLight;
 }
 
-struct GeneralData
-{
-    float4x4 invProjectionMatrix;
-    float4x4 invViewMatrix;
-    float4x4 worldToClip;
-    float4x4 preWorldToClip;
-    float4x4 worldToView;
-    float4x4 preWorldToView;
-    uint randSeed;
-    uint frameIndex;
-    float2 cameraJitter;
-    float tanSunAngularRadius;
-    float cosSunAngularRadius;
-};
-
 // Path flags carried in the payload
 static const uint PATH_FLAG_DIFFUSE      = 1u << 0; // lobe picked at the primary hit was diffuse -> rest of the path feeds the diffuse signal
-static const uint PATH_FLAG_WRITE_GUIDES = 1u << 1; // this path writes the NRD guide buffers at the primary hit
 static const uint PATH_INDEX_SHIFT       = 8u;      // bits 8-15: path index within the pixel
 static const uint PATH_INDEX_MASK        = 0xFFu;
 static const uint PATH_RR_SCALE_SHIFT    = 16u;     // bits 16-31: half, max component of the primary demodulation factor (Russian roulette)
@@ -72,62 +57,86 @@ struct PushConstantData
     int sigmaLightIndex;
 };
 
+// Everything ClosestHitShader used to compute at the primary hit, rebuilt from the G-buffer
+struct PrimarySurface
+{
+    float3 position;
+    float3 origin;          // position pushed off the surface, for rays leaving it
+    float3 normal;          // shading normal (normal-mapped, already facing the viewer)
+    float3 geometricNormal;
+    float3 tangent;
+    float3 bitangent;
+    float3 negRayDir;
+    float3 albedo;
+    float metallicness;
+    float roughness;
+    float3 F0;
+    float3 kD;
+    float3 diffFactor;
+    float3 specFactor;
+};
+
 [[push_constant]] ConstantBuffer<PushConstantData> PC;
 
 
-// ---- NRD inputs, written at the primary hit ----
+// ---- G-buffer (written by GBuffer.slang). Read here; only sky pixels are written ----
 [[vk::binding(0, 0)]] [[vk::image_format("r32f")]]
-RWTexture2D<float> gOutViewZ;                   // IN_VIEWZ                 VK_FORMAT_R32_SFLOAT
+RWTexture2D<float> gViewZ;                      // IN_VIEWZ                 VK_FORMAT_R32_SFLOAT
 [[vk::binding(1, 0)]] [[vk::image_format("rgba16f")]]
-RWTexture2D<float4> gOutMotion;                 // IN_MV                    VK_FORMAT_R16G16B16A16_SFLOAT
+RWTexture2D<float4> gMotion;                    // IN_MV                    VK_FORMAT_R16G16B16A16_SFLOAT (sky pixels only)
 [[vk::binding(2, 0)]] [[vk::image_format("rgb10_a2")]]
-RWTexture2D<float4> gOutNormalRoughness;        // IN_NORMAL_ROUGHNESS      VK_FORMAT_A2B10G10R10_UNORM_PACK32
+RWTexture2D<float4> gNormalRoughness;           // IN_NORMAL_ROUGHNESS      VK_FORMAT_A2B10G10R10_UNORM_PACK32
 [[vk::binding(3, 0)]] [[vk::image_format("rgba16f")]]
-RWTexture2D<float4> gOutDiffRadianceHitDist;    // IN_DIFF_RADIANCE_HITDIST VK_FORMAT_R16G16B16A16_SFLOAT
+RWTexture2D<float4> gBaseColourMetal;           // rgb = base colour, a = metallic (SV_Target6)
 [[vk::binding(4, 0)]] [[vk::image_format("rgba16f")]]
+RWTexture2D<float4> gNormals;                   // xy = shading normal, zw = geometric normal, octahedral (SV_Target7)
+[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]]
+RWTexture2D<float4> gDiffFactor;                // diffuse demodulation factor (G-buffer)
+[[vk::binding(6, 0)]] [[vk::image_format("rgba16f")]]
+RWTexture2D<float4> gSpecFactor;                // specular demodulation factor (G-buffer)
+
+// ---- Noisy signals for NRD (written here by ray generation, every pixel). RELAX denoises the radiance, SIGMA the penumbra ----
+[[vk::binding(7, 0)]] [[vk::image_format("rgba16f")]]
+RWTexture2D<float4> gOutDiffRadianceHitDist;    // IN_DIFF_RADIANCE_HITDIST VK_FORMAT_R16G16B16A16_SFLOAT
+[[vk::binding(8, 0)]] [[vk::image_format("rgba16f")]]
 RWTexture2D<float4> gOutSpecRadianceHitDist;    // IN_SPEC_RADIANCE_HITDIST VK_FORMAT_R16G16B16A16_SFLOAT
-[[vk::binding(5, 0)]] [[vk::image_format("r16f")]]
+[[vk::binding(9, 0)]] [[vk::image_format("r16f")]]
 RWTexture2D<float> gOutPenumbra;                // IN_PENUMBRA
 
 // ---- Not NRD inputs: needed to rebuild the image after denoising (NRDComposite.slang) ----
-[[vk::binding(6, 0)]] [[vk::image_format("rgba16f")]]
-RWTexture2D<float4> gOutDiffFactor;             // diffuse demodulation factor
-[[vk::binding(7, 0)]] [[vk::image_format("rgba16f")]]
-RWTexture2D<float4> gOutSpecFactor;             // specular demodulation factor
-[[vk::binding(8, 0)]] [[vk::image_format("rgba16f")]]
-RWTexture2D<float4> gOutEmission;               // primary-surface emission + sky; never denoised
-[[vk::binding(9, 0)]] [[vk::image_format("rgba16f")]]
+[[vk::binding(10, 0)]] [[vk::image_format("rgba16f")]]
+RWTexture2D<float4> gOutEmission;               // primary emission (G-buffer); sky written here; never denoised
+[[vk::binding(11, 0)]] [[vk::image_format("rgba16f")]]
 RWTexture2D<float4> gOutSigmaLight;             // skyLight
 
-[[vk::binding(10, 0)]]
-RaytracingAccelerationStructure sceneBVH;
-[[vk::binding(11, 0)]]
-ConstantBuffer<GeneralData> PerFrameData;
 [[vk::binding(12, 0)]]
-SamplerState textureSampler;
+RaytracingAccelerationStructure sceneBVH;
 [[vk::binding(13, 0)]]
-Texture2DArray<float4> colourTextures;
+ConstantBuffer<GeneralData> PerFrameData;
 [[vk::binding(14, 0)]]
-Texture2DArray<float4> normalTextures;
+SamplerState textureSampler;
 [[vk::binding(15, 0)]]
-Texture2DArray<float2> metallicRoughnessTextures;
+Texture2DArray<float4> colourTextures;
 [[vk::binding(16, 0)]]
+Texture2DArray<float4> normalTextures;
+[[vk::binding(17, 0)]]
+Texture2DArray<float2> metallicRoughnessTextures;
+[[vk::binding(18, 0)]]
 Texture2DArray<float3> emissiveTextures;
 
-float Rand(inout uint rngState)
+float3 DecodeOctahedral(float2 e)
 {
-    // Condensed version of pcg_output_rxs_m_xs_32_32, with simple conversion to floating-point [0,1].
-    rngState = rngState * 747796405 + 1;
-    uint word = ((rngState >> ((rngState >> 28) + 4)) ^ rngState) * 277803737;
-    word = (word >> 22) ^ word;
-    return float(word >> 8) * (1.0f / 16777216.0f);
+    float3 n = float3(e, 1.0f - abs(e.x) - abs(e.y));
+    const float t = saturate(-n.z);
+    n.xy += select(n.xy >= 0.0f, -t, t);
+    return normalize(n);
 }
 
-uint PCGHash(uint v)
+float3 SkyColour(float3 direction)
 {
-    uint state = v * 747796405u + 2891336453u;
-    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
+    const float scale = 1.0f;
+    const float t = 0.5f * (direction.y + 1.0f);
+    return (1.0f - t) + t * float3(0.5f, 0.7f, 1.0f) * scale;
 }
 
 // 4x4 Bayer dither, animated per frame (same as NVIDIA MathLib's Sequence::Bayer4x4).
@@ -179,15 +188,6 @@ float3 DiffuseReflection(float3 normal, float3 tangent, float3 bitangent, inout 
     return normalize(tangent * x + bitangent * y + normal * z);
 }
 
-__generic<T : IFloat> T GetTriangleAttributes(uint64_t bufferOffset, uint3 attributeIndex, float3 barycentricCoords)
-{
-    T* attr = reinterpret<T*>(PC.mainBufferData + bufferOffset);
-
-    return T(barycentricCoords.x) * attr[attributeIndex.x] +
-           T(barycentricCoords.y) * attr[attributeIndex.y] +
-           T(barycentricCoords.z) * attr[attributeIndex.z];
-}
-
 VertexData InterpolateVerticesData(uint64_t vertexOffset, uint3 attributeIndex, float3 barycentricCoords)
 {
     VertexData* vertices = reinterpret<VertexData*>(PC.mainBufferData + vertexOffset);
@@ -216,24 +216,13 @@ VertexData InterpolateVerticesData(uint64_t vertexOffset, uint3 attributeIndex, 
     return result;
 }
 
-uint3 GetTriangleIndices(GeometryDescriptor geometry, uint primitiveIndex)
-{
-    if (geometry.is32BitIndices == 1)
-        return reinterpret<uint3*>(PC.mainBufferData + geometry.indicesOffset)[primitiveIndex];
-
-    uint16_t* indices16 = reinterpret<uint16_t*>(PC.mainBufferData + geometry.indicesOffset);
-    return uint3(indices16[primitiveIndex * 3 + 0], indices16[primitiveIndex * 3 + 1], indices16[primitiveIndex * 3 + 2]);
-}
-
-// Alpha-only evaluation for any-hit / shadow-ray alpha testing.
-// Only fetches what alpha needs: colour.w and a single UV set, not the full VertexData/MaterialData.
 float EvalAlpha(GeometryDescriptor geometry, uint primitiveIndex, float2 barycentrics)
 {
     if (geometry.materialIndex == 0xFFFFFFFFUL)
         return 1.0f; // default material is opaque
 
     MaterialData* m = PC.materialData + geometry.materialIndex;
-    uint3 idx = GetTriangleIndices(geometry, primitiveIndex);
+    uint3 idx = reinterpret<uint3*>(PC.mainBufferData + geometry.indicesOffset)[primitiveIndex];
 
     VertexData* v = reinterpret<VertexData*>(PC.mainBufferData + geometry.vertexOffset);
     float3 b = float3(1.0f - barycentrics.x - barycentrics.y, barycentrics.x, barycentrics.y);
@@ -253,8 +242,6 @@ float EvalAlpha(GeometryDescriptor geometry, uint primitiveIndex, float2 barycen
 
 float LightWeight(LightData light, float3 position, float3 normal)
 {
-    //const float3 BT709Weights = { 0.2126f, 0.7152f, 0.0722 };
-    //float luminosity = dot(light.colour, BT709Weights) * light.intensity;
     float luminosity = light.luminosity;
 
     if (light.type == directionalLight)
@@ -502,6 +489,187 @@ float3 SampleSunDisk(float3 sunDir, float cosAngularRadius, inout uint rngState)
     return normalize(sinTheta * cos(phi) * u + sinTheta * sin(phi) * v + cosTheta * w);
 }
 
+PrimarySurface LoadPrimarySurface(uint2 pixel, float viewZ, float3 cameraOrigin, float3 cameraDirection)
+{
+    PrimarySurface s;
+
+    const float viewDirZ = mul(float4(cameraDirection, 0.0f), PerFrameData.worldToView).z;
+    s.position = cameraOrigin + cameraDirection * (viewZ / viewDirZ);
+    s.negRayDir = -cameraDirection;
+
+    const float4 normals = gNormals[pixel];
+    s.normal = DecodeOctahedral(normals.xy);
+    s.geometricNormal = DecodeOctahedral(normals.zw);
+
+    BuildOrthonormalBasis(s.normal, s.tangent, s.bitangent);
+
+    s.roughness = NRD_FrontEnd_UnpackNormalAndRoughness(gNormalRoughness[pixel]).w;
+
+    const float4 baseColourMetal = gBaseColourMetal[pixel];
+    s.albedo = baseColourMetal.xyz;
+    s.metallicness = baseColourMetal.w;
+
+    s.F0 = lerp(float3(0.04f), s.albedo, s.metallicness);
+    const float NdotV = max(dot(s.normal, s.negRayDir), 0.0f);
+    s.kD = (1.0f - FresnelSchlick(NdotV, s.F0)) * (1.0f - s.metallicness);
+
+    s.diffFactor = gDiffFactor[pixel].xyz;
+    s.specFactor = gSpecFactor[pixel].xyz;
+
+    s.origin = s.position + s.geometricNormal * 1e-4;
+    return s;
+}
+
+void PrimaryDirectLight(PrimarySurface s, inout uint rngState, inout float3 diffRadiance, inout float3 specRadiance)
+{
+    if (PC.numOfLights == 0)
+        return;
+
+    GetLightIndexReturn lightIndex = GetLightIndex(s.origin, s.normal, PC.sigmaLightIndex, rngState);
+    if (lightIndex.lightIndex == -1 || lightIndex.pdf <= 0.0f)
+        return;
+
+    LightData lightData = PC.lightsBuffer[lightIndex.lightIndex];
+
+    LightSample light;
+    if (lightData.type == pointLight && lightData.radius > 0.0)
+        light = SampleSphereLight(lightData, s.origin, rngState);
+    else
+        light = SampleLight(lightData, s.origin);
+
+    if (light.pdf <= 1e-6f || !any(light.radiance > 0.0f) || dot(s.geometricNormal, light.direction) <= 0.0f)
+        return;
+
+    const float NdotL = max(dot(s.normal, light.direction), 0.0f);
+    if (NdotL <= 0.0f)
+        return;
+
+    const GGXResult specLight = EvalGGXSpecular(s.normal, s.negRayDir, light.direction, s.roughness, s.F0);
+
+    const float3 lightScale = NdotL * light.radiance / (light.pdf * lightIndex.pdf);
+    const float3 diffContribution = lightScale * s.kD * s.albedo * oneOverPi;
+    const float3 specContribution = lightScale * specLight.value;
+    const float3 contribution = diffContribution + specContribution;
+
+    const float lum = dot(contribution, float3(0.2126f, 0.7152f, 0.0722f));
+    const float shadowRayThreshold = 5e-3;
+    const float p = lum / shadowRayThreshold;
+
+    if (p > 0.0f && (p >= 1.0f || Rand(rngState) < p) && IsVisible(s.origin, light.direction, light.distance, rngState))
+    {
+        const float invP = 1.0f / min(p, 1.0f);
+        diffRadiance += diffContribution * invP / s.diffFactor;
+        specRadiance += specContribution * invP / s.specFactor;
+    }
+}
+
+void WriteSigmaInputs(PrimarySurface s, uint2 pixel, inout uint rngState)
+{
+    float shadowHitDist = NRD_FP16_MAX;
+    float3 unshadowed = 0.0f;
+    float penumbra = NRD_FP16_MAX;
+
+    if (PC.sigmaLightIndex >= 0)
+    {
+        shadowHitDist = 0.0f;
+
+        const LightData lightData = PC.lightsBuffer[PC.sigmaLightIndex];
+
+        float3 lightDir;
+        float lightDist;
+        float3 lightRadiance;
+
+        if (lightData.type == directionalLight)
+        {
+            lightDir = -lightData.direction;
+            lightDist = 1e6f;
+            lightRadiance = lightData.colour * lightData.intensity;
+        }
+        else
+        {
+            LightSample c = SampleLight(lightData, s.origin); // centre: attenuation + spot cone
+            lightDir = c.direction;
+            lightDist = c.distance;
+            lightRadiance = c.radiance;
+        }
+
+        if (dot(s.geometricNormal, lightDir) > 0.0f && any(lightRadiance > 0.0f))
+        {
+            float3 lightDir2 = lightDir;
+            float tMax = lightDist;
+            if (lightData.type == directionalLight)
+                lightDir2 = SampleSunDisk(lightDir, PerFrameData.cosSunAngularRadius, rngState);
+            else if (lightData.radius > 0.0f)
+            {
+                LightSample ls = SampleSphereLight(lightData, s.origin, rngState);
+                if (ls.pdf > 0.0f)
+                {
+                    lightDir2 = ls.direction;
+                    tMax = ls.distance;
+                }
+            }
+
+            shadowHitDist = TraceShadowHitDist(s.origin, lightDir2, tMax - 1e-3f, rngState);
+
+            const float NdotL = dot(s.normal, lightDir);
+            if (NdotL > 0.0f)
+            {
+                const GGXResult spec = EvalGGXSpecular(s.normal, s.negRayDir, lightDir, s.roughness, s.F0);
+                unshadowed = lightRadiance * NdotL * (s.kD * s.albedo * oneOverPi + spec.value);
+            }
+        }
+
+        penumbra = lightData.type == directionalLight
+            ? SIGMA_FrontEnd_PackPenumbra(shadowHitDist, PerFrameData.tanSunAngularRadius)
+            : SIGMA_FrontEnd_PackPenumbra(shadowHitDist, lightDist, 2.0f * lightData.radius);
+    }
+
+    gOutPenumbra[pixel] = penumbra;
+    gOutSigmaLight[pixel] = float4(unshadowed, 0.0f);
+}
+
+bool SamplePrimaryLobe(PrimarySurface s, uint2 pixel, uint pathIndex, inout RayPayload payload)
+{
+    const float diffuseLum = dot(s.albedo * (1.0f - s.metallicness), float3(0.2126f, 0.7152f, 0.0722f));
+    const float specularLum = dot(s.F0, float3(0.2126f, 0.7152f, 0.0722f));
+
+    float diffuseProbability = diffuseLum / max(diffuseLum + specularLum, 1e-4f);
+    diffuseProbability = diffuseProbability > 0.0f ? clamp(diffuseProbability, 0.25f, 0.75f) : 0.0f;
+
+    const float lobeRand = frac(Bayer4x4(pixel, PerFrameData.frameIndex) + Weyl1D(rsqrt(7.0f), PerFrameData.frameIndex) + float(pathIndex) * 0.6180339887f);
+
+    float3 newRayDirection;
+    float NDotL;
+    float3 lobeWeight; // (BRDF * cos / pdf) of the chosen lobe / selection probability / demodulation factor
+    if (lobeRand < diffuseProbability)
+    {
+        newRayDirection = DiffuseReflection(s.normal, s.tangent, s.bitangent, payload.randSeed);
+        NDotL = max(dot(s.normal, newRayDirection), 0.0f);
+
+        lobeWeight = s.kD * s.albedo / (s.diffFactor * diffuseProbability);
+        payload.flags |= PATH_FLAG_DIFFUSE;
+        SetPathRRScale(payload, max(max(s.diffFactor.x, s.diffFactor.y), s.diffFactor.z));
+    }
+    else
+    {
+        BRDFSample gs = SampleGGX(s.normal, s.negRayDir, s.roughness, s.F0, float2(Rand(payload.randSeed), Rand(payload.randSeed)), s.tangent, s.bitangent);
+        newRayDirection = gs.direction;
+        NDotL = max(dot(s.normal, newRayDirection), 0.0f);
+
+        lobeWeight = gs.ggx.pdf > 0.0f ? gs.ggx.value * NDotL / (gs.ggx.pdf * s.specFactor * (1.0f - diffuseProbability)) : float3(0.0f);
+        SetPathRRScale(payload, max(max(s.specFactor.x, s.specFactor.y), s.specFactor.z));
+    }
+
+    payload.throughput *= lobeWeight;
+
+    if (NDotL <= 0.0f || dot(s.geometricNormal, newRayDirection) <= 0.0f || all(lobeWeight <= 0.0f))
+        return false;
+
+    payload.newOrigin = s.origin;
+    payload.newDirection = newRayDirection;
+    return true;
+}
+
 [shader("raygeneration")]
 void RayGenShader()
 {
@@ -514,14 +682,36 @@ void RayGenShader()
     const uint pixelIndex = pixel.x + intScreenSize.x * pixel.y;
     uint randVal = PCGHash(pixelIndex + PerFrameData.randSeed);
 
-    // NRD: every pixel must sample the SAME sub-pixel offset this frame (and NRD must be told what it is),
-    // otherwise viewZ / normals / motion become noisy guides. Anti-aliasing then comes from varying
-    // cameraJitter over frames (e.g. Halton 2,3), not from per-pixel random jitter.
+    // MATCH: the raster pass offsets geometry by -cameraJitter, so this ray goes through the surface in the G-buffer
     const float2 samplePos = float2(pixel) + 0.5f + PerFrameData.cameraJitter;
     const float2 screenCoords = samplePos / screenSize * 2.0 - 1.0;
     const float4 viewCoords = mul(float4(screenCoords, 1.0, 1.0), PerFrameData.invProjectionMatrix);
     const float3 cameraOrigin = mul(float4(0.0f, 0.0f, 0.0f, 1.0f), PerFrameData.invViewMatrix).xyz;
     const float3 cameraDirection = mul(float4(normalize(viewCoords.xyz), 0.0f), PerFrameData.invViewMatrix).xyz;
+
+    const float viewZ = gViewZ[pixel];
+
+    // Sky: the G-buffer pass left the clear value. Write what MissShader wrote for primary misses.
+    if (abs(viewZ) >= NRD_INF)
+    {
+        const float viewDirZ = mul(float4(cameraDirection, 0.0f), PerFrameData.worldToView).z;
+
+        gViewZ[pixel] = (viewDirZ < 0.0f ? -1.0f : 1.0f) * NRD_INF;
+        gMotion[pixel] = float4(0.0f);
+        gNormalRoughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness(-cameraDirection, 1.0f, MATERIAL_ID_DEFAULT);
+        gDiffFactor[pixel] = float4(1.0f);
+        gSpecFactor[pixel] = float4(1.0f);
+        gOutEmission[pixel] = float4(SkyColour(cameraDirection), 0.0f);
+        gOutPenumbra[pixel] = NRD_FP16_MAX;
+        gOutSigmaLight[pixel] = float4(0.0f);
+        gOutDiffRadianceHitDist[pixel] = RELAX_FrontEnd_PackRadianceAndHitDist(float3(0.0f), 0.0f, true);
+        gOutSpecRadianceHitDist[pixel] = RELAX_FrontEnd_PackRadianceAndHitDist(float3(0.0f), 0.0f, true);
+        return;
+    }
+
+    const PrimarySurface surface = LoadPrimarySurface(pixel, viewZ, cameraOrigin, cameraDirection);
+
+    WriteSigmaInputs(surface, pixel, randVal);
 
     float3 diffRadiance = 0.0f;
     float3 specRadiance = 0.0f;
@@ -531,22 +721,28 @@ void RayGenShader()
 
     for (uint path = 0; path < PC.numberOfSamples; path++)
     {
-        RayDesc ray;
-        ray.TMin = 0.001;
-        ray.TMax = 10000.0;
         RayPayload payload;
         payload.diffRadiance = float3(0.0f);
         payload.specRadiance = float3(0.0f);
         payload.throughput = float3(1.0f);
         payload.hitT = 0.0f;
         payload.randSeed = randVal;
-        payload.depth = PC.numberOfBounces;
-        payload.flags = ((path & PATH_INDEX_MASK) << PATH_INDEX_SHIFT) | (path == 0 ? PATH_FLAG_WRITE_GUIDES : 0u) | (f32tof16(1.0f) << PATH_RR_SCALE_SHIFT);
-        payload.newOrigin = cameraOrigin;
-        payload.newDirection = cameraDirection;
+        payload.flags = ((path & PATH_INDEX_MASK) << PATH_INDEX_SHIFT) | (f32tof16(1.0f) << PATH_RR_SCALE_SHIFT);
+        payload.newOrigin = surface.origin;
+        payload.newDirection = float3(0.0f);
 
-        float firstBounceHitT = 0.0f; // 0 = "no data" for NRD
+        PrimaryDirectLight(surface, payload.randSeed, payload.diffRadiance, payload.specRadiance);
+
+        payload.depth = 0;
+        if (PC.numberOfBounces > 1 && SamplePrimaryLobe(surface, pixel, path, payload))
+            payload.depth = PC.numberOfBounces - 1;
+
+        float firstBounceHitT = 0.0f;
         uint bounce = 0;
+
+        RayDesc ray;
+        ray.TMin = 0.001;
+        ray.TMax = 10000.0;
 
         while (payload.depth != 0)
         {
@@ -557,20 +753,17 @@ void RayGenShader()
 #ifdef SER
             HitObject hit = HitObject::TraceRay(sceneBVH, rayFlags, 0xFF, 0, 0, 0, ray, payload);
 
-            if (payload.depth != PC.numberOfBounces)
-            {
-                uint coherenceHint = 0xFFFFu;
-                if (hit.IsHit())
-                    coherenceHint = min(PC.geometryData[hit.GetInstanceID() + hit.GetGeometryIndex()].materialIndex, 0xFFFEu); // default material -> 0xFFFE
-                ReorderThread(hit, coherenceHint, 16);
-            }
+            uint coherenceHint = 0xFFFFu;
+            if (hit.IsHit())
+                coherenceHint = min(PC.geometryData[hit.GetInstanceID() + hit.GetGeometryIndex()].materialIndex, 0xFFFEu); // default material -> 0xFFFE
+            ReorderThread(hit, coherenceHint, 16);
 
             HitObject::Invoke(sceneBVH, hit, payload);
 #else
             TraceRay(sceneBVH, rayFlags, 0xFF, 0, 0, 0, ray, payload);
 #endif
 
-            if (bounce == 1)
+            if (bounce == 0)
                 firstBounceHitT = payload.hitT;
             bounce++;
 
@@ -611,41 +804,15 @@ void RayGenShader()
 [shader("miss")]
 void MissShader(inout RayPayload payload)
 {
-    float3 rayDirection = WorldRayDirection();
-
-    const float scale = 1.0f;
-    float t = 0.5f * (rayDirection.y + 1.0f);
-    const float3 sky = (1.0f - t) + t * float3(0.5f, 0.7f, 1.0f) * scale;
-
     payload.hitT = NRD_FP16_MAX;
-
-    if (payload.depth == PC.numberOfBounces)
-    {
-        if ((payload.flags & PATH_FLAG_WRITE_GUIDES) != 0)
-        {
-            const uint2 pixel = DispatchRaysIndex().xy;
-            const float viewDirZ = mul(float4(rayDirection, 0.0f), PerFrameData.worldToView).z;
-
-            gOutViewZ[pixel] = (viewDirZ < 0.0f ? -1.0f : 1.0f) * NRD_INF;
-            gOutMotion[pixel] = float4(0.0f);
-            gOutNormalRoughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness(-rayDirection, 1.0f, MATERIAL_ID_DEFAULT);
-            gOutDiffFactor[pixel] = float4(1.0f);
-            gOutSpecFactor[pixel] = float4(1.0f);
-            gOutEmission[pixel] = float4(sky, 0.0f);
-            gOutPenumbra[pixel] = NRD_FP16_MAX;
-            gOutSigmaLight[pixel] = float4(0.0f);
-        }
-    }
-    else
-        AddPathRadiance(payload, payload.throughput * sky);
-
+    AddPathRadiance(payload, payload.throughput * SkyColour(WorldRayDirection()));
     payload.depth = 0;
 }
 
 [shader("anyhit")]
 void AnyHitShader(inout RayPayload payload, in BuiltInTriangleIntersectionAttributes attr)
 {
-    if (HitKind() == HIT_KIND_TRIANGLE_BACK_FACE)
+    if (HitKind() == HIT_KIND_TRIANGLE_FRONT_FACE)
     {
         IgnoreHit();
         return;
@@ -664,10 +831,6 @@ void AnyHitShader(inout RayPayload payload, in BuiltInTriangleIntersectionAttrib
 [shader("closesthit")]
 void ClosestHitShader(inout RayPayload payload, in BuiltInTriangleIntersectionAttributes attr)
 {
-    const bool isPrimary = payload.depth == PC.numberOfBounces;
-    const uint2 pixel = DispatchRaysIndex().xy;
-
-    // For the ray that left the primary hit, this is NRD's "1st bounce hitT"
     payload.hitT = RayTCurrent();
 
     float3 barycentricCoords = float3(1 - attr.barycentrics.x - attr.barycentrics.y, attr.barycentrics.x, attr.barycentrics.y);
@@ -678,7 +841,7 @@ void ClosestHitShader(inout RayPayload payload, in BuiltInTriangleIntersectionAt
 
     GeometryDescriptor geometry = PC.geometryData[instanceID + geometryIndex];
 
-    uint3 attributeIndex = GetTriangleIndices(geometry, primitiveIndex);
+    uint3 attributeIndex = reinterpret<uint3*>(PC.mainBufferData + geometry.indicesOffset)[primitiveIndex];
 
     VertexData hitData = InterpolateVerticesData(geometry.vertexOffset, attributeIndex, barycentricCoords);
 
@@ -789,33 +952,11 @@ void ClosestHitShader(inout RayPayload payload, in BuiltInTriangleIntersectionAt
     float3 Fview = FresnelSchlick(NdotV, F0);
     float3 kD = (1.0f - Fview) * (1.0f - metallicness);
 
-    float3 diffFactor = float3(1.0f);
-    float3 specFactor = float3(1.0f);
-    if (isPrimary)
-    {
-        NRD_MaterialFactors(hitNormal, negRayDir, albedo * (1.0f - metallicness), F0, roughness, diffFactor, specFactor);
-
-        if ((payload.flags & PATH_FLAG_WRITE_GUIDES) != 0)
-        {
-            // Static geometry: previous position == current position. For moving instances, pass the hit
-            // point transformed by last frame's object-to-world matrix as the second argument.
-            const float3 motion = GetMotion(hitLocation, hitLocation, PerFrameData.worldToView, PerFrameData.preWorldToView, PerFrameData.worldToClip, PerFrameData.preWorldToClip);
-            const float materialID = metallicness > 0.5f ? MATERIAL_ID_METAL : MATERIAL_ID_DEFAULT;
-
-            gOutViewZ[pixel] = GetViewZ(hitLocation);
-            gOutMotion[pixel] = float4(motion, 0.0f);
-            gOutNormalRoughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness(hitNormal, roughness, materialID);
-            gOutDiffFactor[pixel] = float4(diffFactor, 0.0f);
-            gOutSpecFactor[pixel] = float4(specFactor, 0.0f);
-            gOutEmission[pixel] = float4(emissive, 0.0f); // primary emission stays sharp: it bypasses NRD
-        }
-    }
-    else
-        AddPathRadiance(payload, payload.throughput * emissive);
+    AddPathRadiance(payload, payload.throughput * emissive);
 
     if (PC.numOfLights > 0)
     {
-        GetLightIndexReturn lightIndex = GetLightIndex(payload.newOrigin, hitNormal, isPrimary ? PC.sigmaLightIndex : -1, payload.randSeed);
+        GetLightIndexReturn lightIndex = GetLightIndex(payload.newOrigin, hitNormal, -1, payload.randSeed);
         if (lightIndex.lightIndex != -1 && lightIndex.pdf > 0.0f)
         {
             LightData lightData = PC.lightsBuffer[lightIndex.lightIndex];
@@ -834,93 +975,17 @@ void ClosestHitShader(inout RayPayload payload, in BuiltInTriangleIntersectionAt
                     const GGXResult specLight = EvalGGXSpecular(hitNormal, negRayDir, light.direction, roughness, F0);
 
                     const float3 lightScale = payload.throughput * NdotL_light * light.radiance / (light.pdf * lightIndex.pdf);
-                    const float3 diffContribution = lightScale * kD * albedo * oneOverPi;
-                    const float3 specContribution = lightScale * specLight.value;
-                    const float3 contribution = diffContribution + specContribution;
+                    const float3 contribution = lightScale * kD * albedo * oneOverPi + lightScale * specLight.value;
 
                     const float lum = dot(contribution, float3(0.2126f, 0.7152f, 0.0722f));
                     const float shadowRayThreshold = 5e-3;
                     const float p = lum / shadowRayThreshold;
 
                     if (p > 0.0f && (p >= 1.0f || Rand(payload.randSeed) < p) && IsVisible(payload.newOrigin, light.direction, light.distance, payload.randSeed))
-                    {
-                        const float invP = 1.0f / min(p, 1.0f);
-                        if (isPrimary)
-                        {
-                            payload.diffRadiance += diffContribution * invP / diffFactor;
-                            payload.specRadiance += specContribution * invP / specFactor;
-                        }
-                        else
-                            AddPathRadiance(payload, contribution * invP);
-                    }
+                        AddPathRadiance(payload, contribution / min(p, 1.0f));
                 }
             }
         }
-    }
-
-    if (isPrimary && (payload.flags & PATH_FLAG_WRITE_GUIDES) != 0)
-    {
-        float shadowHitDist = NRD_FP16_MAX;
-        float3 unshadowed = 0.0f;
-        float penumbra = NRD_FP16_MAX;
-
-        if (PC.sigmaLightIndex >= 0)
-        {
-            shadowHitDist = 0.0f; // occluded unless proven otherwise (back-facing / out of range / outside cone)
-
-            const LightData sl = PC.lightsBuffer[PC.sigmaLightIndex];
-
-            float3 L;           // direction to the light's centre
-            float lightDist;
-            float3 lightRadiance;
-
-            if (sl.type == directionalLight)
-            {
-                L = -sl.direction;
-                lightDist = 1e6f;
-                lightRadiance = sl.colour * sl.intensity;
-            }
-            else
-            {
-                LightSample c = SampleLight(sl, payload.newOrigin);  // centre: attenuation + spot cone
-                L = c.direction;
-                lightDist = c.distance;
-                lightRadiance = c.radiance;
-            }
-
-            if (dot(geometricNormal, L) > 0.0f && any(lightRadiance > 0.0f))
-            {
-                float3 Ls = L;
-                float  tMax = lightDist;
-                if (sl.type == directionalLight)
-                    Ls = SampleSunDisk(L, PerFrameData.cosSunAngularRadius, payload.randSeed);
-                else if (sl.radius > 0.0f)
-                {
-                    LightSample s = SampleSphereLight(sl, payload.newOrigin, payload.randSeed);
-                    if (s.pdf > 0.0f)
-                    {
-                        Ls = s.direction;
-                        tMax = s.distance;
-                    }
-                }
-
-                shadowHitDist = TraceShadowHitDist(payload.newOrigin, Ls, tMax - 1e-3f, payload.randSeed);
-
-                const float NdotL = dot(hitNormal, L);
-                if (NdotL > 0.0f)
-                {
-                    const GGXResult spec = EvalGGXSpecular(hitNormal, negRayDir, L, roughness, F0);
-                    unshadowed = lightRadiance * NdotL * (kD * albedo * oneOverPi + spec.value);
-                }
-            }
-
-            penumbra = sl.type == directionalLight
-                ? SIGMA_FrontEnd_PackPenumbra(shadowHitDist, PerFrameData.tanSunAngularRadius)
-                : SIGMA_FrontEnd_PackPenumbra(shadowHitDist, lightDist, 2.0f * sl.radius);
-        }
-
-        gOutPenumbra[pixel] = penumbra;
-        gOutSigmaLight[pixel] = float4(unshadowed, 0.0f);
     }
 
     if (payload.depth <= 1)
@@ -934,89 +999,47 @@ void ClosestHitShader(inout RayPayload payload, in BuiltInTriangleIntersectionAt
     float3 newRayDirection;
     float NDotL;
 
-    if (isPrimary)
+    float diffuseWeight = clamp(diffuseLum / max(diffuseLum + specularLum, 1e-4f), 0.05f, 0.95f);
+
+    GGXResult evalResult;
+    if (Rand(payload.randSeed) < diffuseWeight)
     {
-        float diffuseProbability = diffuseLum / max(diffuseLum + specularLum, 1e-4f);
-        diffuseProbability = diffuseProbability > 0.0f ? clamp(diffuseProbability, 0.25f, 0.75f) : 0.0f;
-
-        const uint pathIndex = (payload.flags >> PATH_INDEX_SHIFT) & PATH_INDEX_MASK;
-        const float lobeRand = frac(Bayer4x4(pixel, PerFrameData.frameIndex)  + Weyl1D(rsqrt(7.0f), PerFrameData.frameIndex) + float(pathIndex) * 0.6180339887f);
-
-        float3 lobeWeight; // (BRDF * cos / pdf) of the chosen lobe / selection probability / demodulation factor
-        if (lobeRand < diffuseProbability)
-        {
-            newRayDirection = DiffuseReflection(hitNormal, tangent, bitangent, payload.randSeed);
-            NDotL = max(dot(hitNormal, newRayDirection), 0.0f);
-
-            // cosine sampling: (kD * albedo / pi) * cos / (cos / pi) = kD * albedo
-            lobeWeight = kD * albedo / (diffFactor * diffuseProbability);
-            payload.flags |= PATH_FLAG_DIFFUSE;
-            SetPathRRScale(payload, max(max(diffFactor.x, diffFactor.y), diffFactor.z));
-        }
-        else
-        {
-            BRDFSample gs = SampleGGX(hitNormal, negRayDir, roughness, F0, float2(Rand(payload.randSeed), Rand(payload.randSeed)), tangent, bitangent);
-            newRayDirection = gs.direction;
-            NDotL = max(dot(hitNormal, newRayDirection), 0.0f);
-
-            lobeWeight = gs.ggx.pdf > 0.0f ? gs.ggx.value * NDotL / (gs.ggx.pdf * specFactor * (1.0f - diffuseProbability)) : float3(0.0f);
-            SetPathRRScale(payload, max(max(specFactor.x, specFactor.y), specFactor.z));
-        }
-
-        payload.throughput *= lobeWeight;
-
-        if (NDotL <= 0.0f || dot(geometricNormal, newRayDirection) <= 0.0f || all(lobeWeight <= 0.0f))
-        {
-            payload.depth = 0; // this lobe's hitT stays 0 = "no data", NRD reconstructs it from neighbours
-            return;
-        }
-
-        // No Russian roulette on the first bounce: a killed path would leave the pixel without a hit distance
+        newRayDirection = DiffuseReflection(hitNormal, tangent, bitangent, payload.randSeed);
+        evalResult = EvalGGXSpecular(hitNormal, negRayDir, newRayDirection, roughness, F0);
     }
     else
     {
-        float diffuseWeight = clamp(diffuseLum / max(diffuseLum + specularLum, 1e-4f), 0.05f, 0.95f);
-
-        GGXResult evalResult;
-        if (Rand(payload.randSeed) < diffuseWeight)
-        {
-            newRayDirection = DiffuseReflection(hitNormal, tangent, bitangent, payload.randSeed);
-            evalResult = EvalGGXSpecular(hitNormal, negRayDir, newRayDirection, roughness, F0);
-        }
-        else
-        {
-            BRDFSample gs = SampleGGX(hitNormal, negRayDir, roughness, F0, float2(Rand(payload.randSeed), Rand(payload.randSeed)), tangent, bitangent);
-            newRayDirection = gs.direction;
-            evalResult = gs.ggx;
-        }
-
-        float3 diffuseValue = kD * albedo * oneOverPi;
-
-        const float3 brdfValue = diffuseValue + evalResult.value;
-        NDotL = max(dot(hitNormal, newRayDirection), 0.0f);
-        float cosinePdf = NDotL * oneOverPi;
-        const float brdfpdf = diffuseWeight * cosinePdf + (1.0f - diffuseWeight) * evalResult.pdf;
-
-        payload.throughput *= (brdfpdf > 0.0f) ? (brdfValue * NDotL / brdfpdf) : float3(0.0f);
-
-        if (brdfpdf <= 0.0f || NDotL <= 0.0f || dot(geometricNormal, newRayDirection) <= 0.0f)
-        {
-            payload.depth = 0;
-            return;
-        }
-
-        // Roulette on what the path is worth in the FINAL image. The demodulated throughput alone is ~1 / lobe probability
-        // (>= 1.33) after the primary hit, which pins rrP at 0.95 and lets almost every path run to numberOfBounces.
-        const float rrScale = f16tof32(payload.flags >> PATH_RR_SCALE_SHIFT);
-        float rrP = clamp(max(max(payload.throughput.x, payload.throughput.y), payload.throughput.z) * rrScale, 0.05f, 0.95f);
-        if (Rand(payload.randSeed) > rrP)
-        {
-            payload.depth = 0;
-            return;
-        }
-
-        payload.throughput /= rrP;
+        BRDFSample gs = SampleGGX(hitNormal, negRayDir, roughness, F0, float2(Rand(payload.randSeed), Rand(payload.randSeed)), tangent, bitangent);
+        newRayDirection = gs.direction;
+        evalResult = gs.ggx;
     }
+
+    float3 diffuseValue = kD * albedo * oneOverPi;
+
+    const float3 brdfValue = diffuseValue + evalResult.value;
+    NDotL = max(dot(hitNormal, newRayDirection), 0.0f);
+    float cosinePdf = NDotL * oneOverPi;
+    const float brdfpdf = diffuseWeight * cosinePdf + (1.0f - diffuseWeight) * evalResult.pdf;
+
+    payload.throughput *= (brdfpdf > 0.0f) ? (brdfValue * NDotL / brdfpdf) : float3(0.0f);
+
+    if (brdfpdf <= 0.0f || NDotL <= 0.0f || dot(geometricNormal, newRayDirection) <= 0.0f)
+    {
+        payload.depth = 0;
+        return;
+    }
+
+    // Roulette on what the path is worth in the FINAL image. The demodulated throughput alone is ~1 / lobe probability
+    // (>= 1.33) after the primary hit, which pins rrP at 0.95 and lets almost every path run to numberOfBounces.
+    const float rrScale = f16tof32(payload.flags >> PATH_RR_SCALE_SHIFT);
+    float rrP = clamp(max(max(payload.throughput.x, payload.throughput.y), payload.throughput.z) * rrScale, 0.05f, 0.95f);
+    if (Rand(payload.randSeed) > rrP)
+    {
+        payload.depth = 0;
+        return;
+    }
+
+    payload.throughput /= rrP;
 
     payload.newDirection = newRayDirection;
     payload.depth--;

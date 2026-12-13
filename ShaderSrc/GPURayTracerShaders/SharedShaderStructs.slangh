@@ -1,0 +1,17 @@
+#pragma once
+
+
+struct GeneralData
+{
+    float4x4 invProjectionMatrix;
+    float4x4 invViewMatrix;
+    float4x4 worldToClip;
+    float4x4 preWorldToClip;
+    float4x4 worldToView;
+    float4x4 preWorldToView;
+    uint randSeed;
+    uint frameIndex;
+    float2 cameraJitter;
+    float tanSunAngularRadius;
+    float cosSunAngularRadius;
+};

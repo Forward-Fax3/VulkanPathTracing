@@ -13,6 +13,7 @@
 #include <tiny_gltf_v3.h>
 #include <filesystem>
 #include <thread>
+#include <ranges>
 
 #include "glm/ext/matrix_transform.hpp"
 #include "glm/gtc/type_ptr.hpp"
@@ -71,9 +72,20 @@ namespace OWC
                 const auto indices = model.accessors[prim.indices];
 
                 totalNumOfVertices += pos.count;
-                totalSizeOfIndices += indices.count * (indices.component_type == TG3_COMPONENT_TYPE_UNSIGNED_SHORT ? sizeof(u16) : sizeof(u32));
+                totalSizeOfIndices += indices.count * sizeof(u32);
             }
         }
+
+        static constexpr auto widenIndices = []<typename T>(std::type_identity<T>, std::byte* dst, const u8* src, const uSize count) static noexcept
+        {
+            for (uSize i = 0; i < count; i++)
+            {
+                T v;
+                std::memcpy(&v, src + i * sizeof(T), sizeof(T));
+                const auto w = static_cast<u32>(v);
+                std::memcpy(dst + i * sizeof(u32), &w, sizeof(u32));
+            }
+        };
 
         std::unordered_map<uSize, uSize> gltfBufferPosToIndicesOffset;
         std::vector<std::byte> indicesTotalData;
@@ -84,14 +96,31 @@ namespace OWC
             auto& mesh = model.meshes[i];
             for (uSize j = 0; j < mesh.primitives_count; j++)
             {
-                auto& prim = mesh.primitives[j];
-                const auto indices = model.accessors[prim.indices];
+                const auto& prim = mesh.primitives[j];
+                const auto& indices = model.accessors[prim.indices];
 
                 const auto indicesData = extractAttribute(indices, model);
                 gltfBufferPosToIndicesOffset[indicesData.offset] = indicesOffset;
-                uSize sizeOfIndices = indices.count * (indices.component_type == TG3_COMPONENT_TYPE_UNSIGNED_SHORT ? sizeof(u16) : sizeof(u32));
-                std::memcpy(indicesTotalData.data() + indicesOffset, model.buffers[indicesData.bufferIndex].data.data + indicesData.offset, sizeOfIndices);
-                indicesOffset += sizeOfIndices;
+
+                auto dst = indicesTotalData.data() + indicesOffset;
+                const u8* src = model.buffers[indicesData.bufferIndex].data.data + indicesData.offset;
+
+                switch (indices.component_type)
+                {
+                case TG3_COMPONENT_TYPE_UNSIGNED_INT:
+                    std::memcpy(dst, src, indices.count * sizeof(u32));
+                    break;
+                case TG3_COMPONENT_TYPE_UNSIGNED_SHORT:
+                    widenIndices(std::type_identity<u16>{}, dst, src, indices.count);
+                    break;
+                case TG3_COMPONENT_TYPE_UNSIGNED_BYTE:
+                    widenIndices(std::type_identity<u8>{}, dst, src, indices.count);
+                    break;
+                default:
+                    std::unreachable();
+                }
+
+                indicesOffset += indices.count * sizeof(u32);
             }
         }
 
@@ -114,8 +143,9 @@ namespace OWC
         const uSize materialBufferSize = model.materials_count * sizeof(GPUMaterialData);
         constexpr uSize indicesBufferOffset = 0;
         const uSize verticesPosBufferOffset = alignUp(indicesBufferOffset + totalSizeOfIndices, alignof(Vec3p));
-        const uSize verticesBufferOffset = alignUp(verticesPosBufferOffset + verticesPosDataSize, alignof(VertexData));
-        m_LightBufferOffset = alignUp(verticesBufferOffset + verticesDataSize, alignof(GPULightData));
+        m_VertexPositionsBufferOffset = verticesPosBufferOffset;
+        m_VertexBufferOffset = alignUp(verticesPosBufferOffset + verticesPosDataSize, alignof(VertexData));
+        m_LightBufferOffset = alignUp(m_VertexBufferOffset + verticesDataSize, alignof(GPULightData));
         m_GeometryBufferOffset = alignUp(m_LightBufferOffset + LightBufferSize, alignof(GPUData));
         m_MaterialBufferOffset = alignUp(m_GeometryBufferOffset + geometryBufferSize, alignof(GPUMaterialData));
 
@@ -237,10 +267,10 @@ namespace OWC
 
                 if (model.samplers_count > 0)
                     m_TextureArraySampler = Graphics::TextureArraySampler::CreateTextureArraySampler(model.samplers[0]); // for now only 1 sampler is supported
-                // else use non overloaded sampler
+                // else use non-overloaded sampler
             }
 
-            m_GPUBuffer->UpdateBufferData(std::bit_cast<u8*>(materialData.data()), materialBufferSize, m_MaterialBufferOffset);
+            m_GPUBuffer->UpdateBufferData(materialData, m_MaterialBufferOffset);
         }
 
         u32 customInstancesIndex = 0;
@@ -256,13 +286,53 @@ namespace OWC
             IterateThroughNodes(model, scene.nodes[i], gltfBufferPosToIndicesOffset, verticesPosBufferOffset, Mat4(1.0f), customInstancesIndex, GPUDatas, verticesPos, verticesData, lightData, meshMap, meshIndexes, directionalSunlightChosen);
 
         if (verticesPosDataSize > 0)
-            m_GPUBuffer->UpdateBufferData(std::bit_cast<u8*>(verticesPos.data()), verticesPosDataSize, verticesPosBufferOffset);
+            m_GPUBuffer->UpdateBufferData(verticesPos, verticesPosBufferOffset);
         if (verticesDataSize > 0)
-            m_GPUBuffer->UpdateBufferData(std::bit_cast<u8*>(verticesData.data()), verticesDataSize, verticesBufferOffset);
+            m_GPUBuffer->UpdateBufferData(verticesData, m_VertexBufferOffset);
         if (geometryBufferSize > 0)
-            m_GPUBuffer->UpdateBufferData(std::bit_cast<u8*>(GPUDatas.data()), geometryBufferSize, m_GeometryBufferOffset);
+            m_GPUBuffer->UpdateBufferData(GPUDatas, m_GeometryBufferOffset);
         if (LightBufferSize > 0)
-            m_GPUBuffer->UpdateBufferData(std::bit_cast<u8*>(lightData.data()), LightBufferSize, m_LightBufferOffset);
+            m_GPUBuffer->UpdateBufferData(lightData, m_LightBufferOffset);
+
+        const uSize commandStride = SceneMesh::GetIndirectDrawStructSize();
+        std::vector<std::byte> commands;
+        std::vector<std::byte> alphaTestedCommands;
+        for (const auto& mesh : meshMap | std::views::values)
+        {
+            const auto bytes = mesh->GetDrawIndexedIndirectCommands();
+            const auto isOpaque = mesh->GetCommandIsOpaque();
+
+            for (uSize k = 0; k < bytes.size() / commandStride; k++)
+            {
+                auto& out = isOpaque[k % isOpaque.size()] ? commands : alphaTestedCommands;
+                const auto command = bytes.subspan(k * commandStride, commandStride);
+                out.insert(out.end(), command.begin(), command.end());
+            }
+        }
+        m_OpaqueDrawCount = static_cast<u32>(commands.size() / commandStride);
+        commands.insert(commands.end(), alphaTestedCommands.begin(), alphaTestedCommands.end());
+
+        if (!commands.empty())
+        {
+            m_IndirectBuffer = Graphics::GeneralBuffer::CreateGeneralBuffer(commands.size(), 4);
+            m_IndirectBuffer->UpdateBufferData(commands);
+
+            std::vector<GPUDrawData> drawData;
+            drawData.reserve(m_NumberOfDraws);
+
+            for (const auto& [transform, meshIndex] : meshIndexes)
+            {
+                const auto& mesh = *meshMap.at(meshIndex);
+                const Mat4 modelTransform = glm::transpose(transform);
+                for (u32 geometryIndex : mesh.GetCommandGeometryIndices())
+                    drawData.emplace_back(modelTransform, geometryIndex);
+            }
+
+            if (drawData.size() != m_NumberOfDraws)
+                Log<LogLevel::Critical>("glTF loader: built {} draw data entries but handed out {} draw indices. Draw indices and draw data must be generated in the same node order.", drawData.size(), m_NumberOfDraws);
+            m_DrawDataBuffer = Graphics::GeneralBuffer::CreateGeneralBuffer(drawData.size() * sizeof(GPUDrawData), 16);
+            m_DrawDataBuffer->UpdateBufferData(drawData);
+        }
 
         m_TLAS = BaseTLAS::CreateTopLevelAccelerationStructure(meshMap, meshIndexes);
         m_NumberOfLights = static_cast<u32>(lightData.size());
@@ -305,7 +375,8 @@ namespace OWC
         if (const auto hasGPUInstancingEXT = doesGLTFExtensionExist(node, "EXT_mesh_gpu_instancing");
             hasGPUInstancingEXT.has_value())
         {
-            // TODO: according to the gltf 2.0 spec 1 or 2 of (translation, rotation, scale) can be missing. This implementation currently doesnt support this usage, all 3 have to be present.
+            // TODO: according to the gltf 2.0 spec; 1 or 2 of (translation, rotation, scale) can be missing.
+            // This implementation currently doesnt support this usage, all 3 have to be present.
 
             const auto& value = hasGPUInstancingEXT.value();
 
@@ -322,8 +393,8 @@ namespace OWC
 
                 for (u32 k = 0; k < entryValue.object_count; k++)
                 {
-                    const auto& [instanceName, instanceValue] = entryValue.object_data[k];
-                    if (tg3_str_equals_cstr(instanceName, "TRANSLATION"))
+                    if (const auto& [instanceName, instanceValue] = entryValue.object_data[k];
+                        tg3_str_equals_cstr(instanceName, "TRANSLATION"))
                     {
                         const tg3_accessor& acc = model.accessors[instanceValue.int_val];
                         const auto [offset, count, byteStride, bufferIndex, hasData] = extractAttribute(acc, model);
@@ -353,10 +424,12 @@ namespace OWC
             if (translationBuffer.size() != rotationBuffer.size() || translationBuffer.size() != scaleBuffer.size())
                 Log<LogLevel::Critical>("EXT_mesh_gpu_instancing extension has mismatched buffer sizes");
 
-            if (!meshes.contains(node.mesh))
+            const bool hadMesh = meshes.contains(node.mesh);
+            if (!hadMesh)
             {
-                meshes.emplace(node.mesh, SceneMesh::CreateFromGLTFModelWithMeshIndex(model, node.mesh, customInstancesIndex, gltfBufferPosToIndicesOffset, verticesBufferOffset, m_GPUBuffer, GPUDatas, verticesPos, verticesData));
+                meshes.emplace(node.mesh, SceneMesh::CreateFromGLTFModelWithMeshIndex(model, node.mesh, customInstancesIndex, m_NumberOfDraws, gltfBufferPosToIndicesOffset, verticesBufferOffset, m_GPUBuffer, GPUDatas, verticesPos, verticesData));
                 customInstancesIndex += model.meshes[node.mesh].primitives_count;
+                m_NumberOfDraws += model.meshes[node.mesh].primitives_count;
             }
 
             for (size_t i = 0; i < translationBuffer.size(); ++i)
@@ -366,17 +439,29 @@ namespace OWC
                 const Mat4 scale = glm::scale(glm::mat<4, 4, f32, glm::packed_highp>(1.0f), scaleBuffer[i]);
 
                 meshIndexes.emplace_back(parentTransform * (translation * rotation * scale), node.mesh);
+                if (i != 0 || hadMesh)
+                {
+                    auto& mesh = meshes[node.mesh];
+                    mesh->AddIndexedIndirectDraw(model.meshes[node.mesh].primitives_count, m_NumberOfDraws);
+                    m_NumberOfDraws += model.meshes[node.mesh].primitives_count;
+                }
             }
         }
         else if (node.mesh != -1)
         {
             if (!meshes.contains(node.mesh))
             {
-                meshes.emplace(node.mesh, SceneMesh::CreateFromGLTFModelWithMeshIndex(model, node.mesh, customInstancesIndex, gltfBufferPosToIndicesOffset, verticesBufferOffset, m_GPUBuffer, GPUDatas, verticesPos, verticesData));
+                meshes.emplace(node.mesh, SceneMesh::CreateFromGLTFModelWithMeshIndex(model, node.mesh, customInstancesIndex, m_NumberOfDraws, gltfBufferPosToIndicesOffset, verticesBufferOffset, m_GPUBuffer, GPUDatas, verticesPos, verticesData));
                 customInstancesIndex += model.meshes[node.mesh].primitives_count;
+            }
+            else
+            {
+                auto& mesh = meshes[node.mesh];
+                mesh->AddIndexedIndirectDraw(model.meshes[node.mesh].primitives_count, m_NumberOfDraws);
             }
 
             meshIndexes.emplace_back(parentTransform, node.mesh);
+            m_NumberOfDraws += model.meshes[node.mesh].primitives_count;
         }
 
         if (node.light != -1)

@@ -10,3 +10,5 @@ slangc=./../../Slang/bin/slangc
 "$slangc" RayTracing.slang "${common[@]}" -capability spvRayQueryKHR+spvRayTracingPositionFetchKHR -o RayTracing.spv
 "$slangc" RayTracing.slang "${common[@]}" -capability spvRayQueryKHR+spvRayTracingPositionFetchKHR+spvShaderInvocationReorderEXT -DSER -o RayTracing_SER.spv
 "$slangc" DisplayImage.slang "${common[@]}" -o DisplayImage.spv
+
+"$slangc" GBuffer.slang "${common[@]}" -o GBuffer.spv

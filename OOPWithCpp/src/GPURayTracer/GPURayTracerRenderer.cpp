@@ -41,6 +41,8 @@
 
 namespace OWC
 {
+	static constexpr f32 gNearClip = 0.001f;
+
 	[[nodiscard]] static constexpr f32 Halton(u32 index, const u32 base) noexcept
 	{
 		f32 f = 1.0f, result = 0.0f;
@@ -101,7 +103,9 @@ namespace OWC
 
 		m_UniformBuffer->UpdateBufferData(std::as_bytes(std::span{ &ubo, 1 }));
 
-		static constexpr std::array rayTracerWaitSemaphoreNames = { std::string_view{ "ImageReady" }, };
+		static constexpr std::array gBufferWaitSemaphoreNames = { std::string_view{ "ImageReady" }, };
+		static constexpr std::array gBufferPassSignalSemaphoreNames = { std::string_view{ "GBufferDone" }, };
+		static constexpr std::array rayTracerWaitSemaphoreNames = { std::string_view{ "GBufferDone" }, };
 		static constexpr std::array rayTracerSignalSemaphoreNames = { std::string_view{ "RayTracerDone" }, };
 		static constexpr std::array displayWaitSemaphoreNames = { std::string_view{ "RayTracerDone" }, };
 
@@ -115,6 +119,7 @@ namespace OWC
 #endif
 		};
 
+		Renderer::SubmitRenderPass(m_GBufferPass, gBufferWaitSemaphoreNames, gBufferPassSignalSemaphoreNames);
 		Renderer::SubmitRenderPass(m_RayTracingRenderPass, rayTracerWaitSemaphoreNames);
 
 		nrd::CommonSettings commonSettings {};
@@ -169,7 +174,7 @@ namespace OWC
 	{
 		static constexpr std::array scenes = { "mesh Reuse Instancing Example", "EXT_mesh_gpu_instancing Example", "Sponza Palace", "Bistro Exterior", "Bistro Interior" };
 
-		static constexpr u32 kNoPanel = 0xFFFFFFFF;
+		static constexpr u32 kNoPanel = std::numeric_limits<u32>::max();
 		struct NrdPanel { const char* name; u32 id; };
 		static constexpr std::array kNrdPanels {
 			NrdPanel{ .name = "All (4x4 grid)", .id = kNoPanel },
@@ -196,7 +201,7 @@ namespace OWC
 
 		if (ImGui::Combo("Scene", &m_SceneIndex, scenes.data(), scenes.size()))
 		{
-			Graphics::Renderer::AddToEndOfFrameCleanUp([RTS = std::move(m_RayTracingShader), DTS = std::move(m_DisplayShader), RTRR = std::move(m_RayTracingRenderPass), DRR = std::move(m_DisplayRenderPass)](){});
+			Graphics::Renderer::AddToEndOfFrameCleanUp([GBOS = std::move(m_GBufferOpaqueShader), GBAS = std::move(m_GBufferAlphaTestedShader), RTS = std::move(m_RayTracingShader), DTS = std::move(m_DisplayShader), GBP = std::move(m_GBufferPass), RTRR = std::move(m_RayTracingRenderPass), DRR = std::move(m_DisplayRenderPass)](){});
 
 			Vec3 newPosition{ 0.0f };
 			Vec3 newRotation { 0.0f };
@@ -264,7 +269,7 @@ namespace OWC
 		ImGui::SliderFloat("Horizontal FOV", &m_HFOV, 1.0f, 179.0f);
 		if (ImGui::SliderInt("Number of Bounces", &m_NumberOfBounces, 2, 128, "%d", ImGuiSliderFlags_ClampOnInput | ImGuiSliderFlags_Logarithmic))
 		{
-			Graphics::Renderer::AddToEndOfFrameCleanUp([RTRR = std::move(m_RayTracingRenderPass), DRR = std::move(m_DisplayRenderPass)](){});
+			Graphics::Renderer::AddToEndOfFrameCleanUp([GBP = std::move(m_GBufferPass), RTRR = std::move(m_RayTracingRenderPass), DRR = std::move(m_DisplayRenderPass)](){});
 			m_ScreenNeedsRefreshing = true;
 			SetupRenderPass();
 		}
@@ -272,7 +277,7 @@ namespace OWC
         {
 			if (m_UseWindowResolution == true)
 			{
-				Graphics::Renderer::AddToEndOfFrameCleanUp([NRDIAO = std::move(m_NRDInputsAndOutputs), DT = std::move(m_DemodulatedTextures), RTS = std::move(m_RayTracingShader), DTS = std::move(m_DisplayShader), RTRR = std::move(m_RayTracingRenderPass), DRR = std::move(m_DisplayRenderPass), NRD = std::move(m_NRDImpl)](){});
+				Graphics::Renderer::AddToEndOfFrameCleanUp([NRDIAO = std::move(m_NRDInputsAndOutputs), DT = std::move(m_GBufferTextures), GBOS = std::move(m_GBufferOpaqueShader), GBAS = std::move(m_GBufferAlphaTestedShader), RTS = std::move(m_RayTracingShader), DTS = std::move(m_DisplayShader), GBP = std::move(m_GBufferPass), RTRR = std::move(m_RayTracingRenderPass), DRR = std::move(m_DisplayRenderPass), NRD = std::move(m_NRDImpl)](){});
 				m_RayTracingResolution.x = Application::GetConstInstance().GetPixelWidth();
 				m_RayTracingResolution.y = Application::GetConstInstance().GetPixelHeight();
 				m_ScreenNeedsRefreshing = true;
@@ -286,7 +291,7 @@ namespace OWC
 		{
 			if (ImGui::OWC::SliderInt2WithAlignedText("Ray Tracing Resolution", "Width", "Height", glm::value_ptr(m_RayTracingResolution), 1, 8192, ImGuiSliderFlags_ClampOnInput))
 			{
-				Graphics::Renderer::AddToEndOfFrameCleanUp([NRDIAO = std::move(m_NRDInputsAndOutputs), DT = std::move(m_DemodulatedTextures), RTS = std::move(m_RayTracingShader), DTS = std::move(m_DisplayShader), RTRR = std::move(m_RayTracingRenderPass), DRR = std::move(m_DisplayRenderPass), NRD = std::move(m_NRDImpl)](){});
+				Graphics::Renderer::AddToEndOfFrameCleanUp([NRDIAO = std::move(m_NRDInputsAndOutputs), DT = std::move(m_GBufferTextures), GBOS = std::move(m_GBufferOpaqueShader), GBAS = std::move(m_GBufferAlphaTestedShader), RTS = std::move(m_RayTracingShader), DTS = std::move(m_DisplayShader), GBP = std::move(m_GBufferPass), RTRR = std::move(m_RayTracingRenderPass), DRR = std::move(m_DisplayRenderPass), NRD = std::move(m_NRDImpl)](){});
 				m_ScreenNeedsRefreshing = true;
 				SetUpRenderImage();
 				SetupPipeline();
@@ -294,14 +299,22 @@ namespace OWC
 				SetupRenderPass();
 			}
 		}
-		constexpr u32 minNumberOfSamples = 1;
-		constexpr u32 maxNumberOfSamples = 16;
+		static constexpr u32 minNumberOfSamples = 1;
+		static constexpr u32 maxNumberOfSamples = 16;
 		if (ImGui::SliderScalar("Number Of Samples", ImGuiDataType_U32, &m_NumberOfSamples, &minNumberOfSamples, &maxNumberOfSamples, "%d", ImGuiSliderFlags_ClampOnInput))
 		{
-			Graphics::Renderer::AddToEndOfFrameCleanUp([RTRR = std::move(m_RayTracingRenderPass), DRR = std::move(m_DisplayRenderPass)](){});
+			Graphics::Renderer::AddToEndOfFrameCleanUp([GBP = std::move(m_GBufferPass), RTRR = std::move(m_RayTracingRenderPass), DRR = std::move(m_DisplayRenderPass)](){});
 			m_ScreenNeedsRefreshing = true;
 			SetupRenderPass();
 		}
+
+		if (ImGui::Checkbox("Alpha Tested Geometry", &m_EnableAlphaTestedGeometry))
+		{
+			Graphics::Renderer::AddToEndOfFrameCleanUp([GBP = std::move(m_GBufferPass), RTRR = std::move(m_RayTracingRenderPass), DRR = std::move(m_DisplayRenderPass)](){});
+			m_ScreenNeedsRefreshing = true;
+			SetupRenderPass();
+		}
+
 		ImGui::Checkbox("Debug View", &m_ValidationOn);
 		ImGui::BeginDisabled(!m_ValidationOn);
 
@@ -468,55 +481,171 @@ namespace OWC
 		m_NRDInputsAndOutputs[nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST] = TextureImage::CreateStorageImage(m_RayTracingResolution.x, m_RayTracingResolution.y, Format::R16G16B16A16_SFloat, AccessMask::ShaderRead, StageMask::ComputeShader, ImageLayout::General);
 		m_NRDInputsAndOutputs[nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY] = TextureImage::CreateStorageImage(m_RayTracingResolution.x, m_RayTracingResolution.y, Format::R16_SFloat, AccessMask::ShaderRead, StageMask::ComputeShader, ImageLayout::General);
 
-		m_DemodulatedTextures.clear();
-		m_DemodulatedTextures.reserve(4);
-		m_DemodulatedTextures.emplace_back(Graphics::TextureImage::CreateStorageImage(m_RayTracingResolution.x, m_RayTracingResolution.y, Graphics::Format::R16G16B16A16_SFloat));
-		m_DemodulatedTextures.emplace_back(Graphics::TextureImage::CreateStorageImage(m_RayTracingResolution.x, m_RayTracingResolution.y, Graphics::Format::R16G16B16A16_SFloat));
-		m_DemodulatedTextures.emplace_back(Graphics::TextureImage::CreateStorageImage(m_RayTracingResolution.x, m_RayTracingResolution.y, Graphics::Format::R16G16B16A16_SFloat));
-		m_DemodulatedTextures.emplace_back(Graphics::TextureImage::CreateStorageImage(m_RayTracingResolution.x, m_RayTracingResolution.y, Graphics::Format::R16G16B16A16_SFloat));
+		m_GBufferTextures.clear();
+		m_GBufferTextures[GBufferResources::Depth] = Graphics::TextureImage::CreateStorageImage(m_RayTracingResolution.x, m_RayTracingResolution.y, Graphics::Format::D32_SFloat, AccessMask::DepthStencilAttachmentRead | AccessMask::ColorAttachmentWrite, StageMask::EarlyFragmentTests | StageMask::LateFragmentTests, ImageLayout::DepthStencilAttachmentOptimal);
+		m_GBufferTextures[GBufferResources::DiffFactor] = Graphics::TextureImage::CreateStorageImage(m_RayTracingResolution.x, m_RayTracingResolution.y, Graphics::Format::R16G16B16A16_SFloat);
+		m_GBufferTextures[GBufferResources::SpecFactor] = Graphics::TextureImage::CreateStorageImage(m_RayTracingResolution.x, m_RayTracingResolution.y, Graphics::Format::R16G16B16A16_SFloat);
+		m_GBufferTextures[GBufferResources::Emission] = Graphics::TextureImage::CreateStorageImage(m_RayTracingResolution.x, m_RayTracingResolution.y, Graphics::Format::R16G16B16A16_SFloat);
+		m_GBufferTextures[GBufferResources::SigmaLight] = Graphics::TextureImage::CreateStorageImage(m_RayTracingResolution.x, m_RayTracingResolution.y, Graphics::Format::R16G16B16A16_SFloat);
+		m_GBufferTextures[GBufferResources::BaseColourMetal] = Graphics::TextureImage::CreateStorageImage(m_RayTracingResolution.x, m_RayTracingResolution.y, Graphics::Format::R16G16B16A16_SFloat);
+		m_GBufferTextures[GBufferResources::Normals] = Graphics::TextureImage::CreateStorageImage(m_RayTracingResolution.x, m_RayTracingResolution.y, Graphics::Format::R16G16B16A16_SFloat);
 	}
 
 	void GPURayTracerRenderer::SetupRenderPass()
 	{
-		struct PushConstantData
-		{
-			uSize megaBuffer;
-			uSize GeometryBuffer;
-			uSize MaterialBuffer;
-			uSize LightsBuffer;
-			u32 numberOfLights;
-			u32 numberOfBounces;
-			u32 numberOfSamples;
-			i32 SigmaLightIndex;
-		};
-
-		const PushConstantData pushConstantData = {
-			.megaBuffer = m_Scene->GetDeviceMegaBufferPtr(),
-			.GeometryBuffer = m_Scene->GetDeviceGeometryBufferPtr(),
-			.MaterialBuffer = m_Scene->GetDeviceMaterialBufferPtr(),
-			.LightsBuffer = m_Scene->GetLightBufferPtr(),
-			.numberOfLights = m_Scene->GetNumberOfLights(),
-			.numberOfBounces = static_cast<u32>(m_NumberOfBounces),
-			.numberOfSamples = m_NumberOfSamples,
-			.SigmaLightIndex = m_Scene->GetSelectedSunLightIndex().has_value() ? static_cast<i32>(m_Scene->GetSelectedSunLightIndex().value().first) : -1,
-		};
-
 		SetSigmaLightDirection();
 
 		using namespace OWC::Graphics;
+
+		{
+			const std::array renderAttachments {
+				RenderAttachment {
+					.imageAttachment = m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_VIEWZ),
+					.imageLayout = ImageLayout::AttachmentOptimal,
+					.load = LoadAttachment::Clear,
+					.store = StoreAttachment::Store,
+					.clearColour = Colour{ 1e6f, 0.0f, 0.0f, 0.0f }, // MATCH: NRD_INF, RayTracing.slang treats abs(viewZ) >= NRD_INF as sky
+				},
+				RenderAttachment {
+					.imageAttachment = m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_MV),
+					.imageLayout = ImageLayout::AttachmentOptimal,
+					.load = LoadAttachment::DontCare,
+					.store = StoreAttachment::Store,
+					.clearColour = std::nullopt,
+				},
+				RenderAttachment {
+					.imageAttachment = m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_NORMAL_ROUGHNESS),
+					.imageLayout = ImageLayout::AttachmentOptimal,
+					.load = LoadAttachment::DontCare,
+					.store = StoreAttachment::Store,
+					.clearColour = std::nullopt,
+				},
+				RenderAttachment {
+					.imageAttachment = m_GBufferTextures.at(GBufferResources::DiffFactor),
+					.imageLayout = ImageLayout::AttachmentOptimal,
+					.load = LoadAttachment::DontCare,
+					.store = StoreAttachment::Store,
+					.clearColour = std::nullopt,
+				},
+				RenderAttachment {
+					.imageAttachment = m_GBufferTextures.at(GBufferResources::SpecFactor),
+					.imageLayout = ImageLayout::AttachmentOptimal,
+					.load = LoadAttachment::DontCare,
+					.store = StoreAttachment::Store,
+					.clearColour = std::nullopt,
+				},
+				RenderAttachment {
+					.imageAttachment = m_GBufferTextures.at(GBufferResources::Emission),
+					.imageLayout = ImageLayout::AttachmentOptimal,
+					.load = LoadAttachment::DontCare,
+					.store = StoreAttachment::Store,
+					.clearColour = std::nullopt,
+				},
+				RenderAttachment {
+					.imageAttachment = m_GBufferTextures.at(GBufferResources::BaseColourMetal),
+					.imageLayout = ImageLayout::AttachmentOptimal,
+					.load = LoadAttachment::DontCare,
+					.store = StoreAttachment::Store,
+					.clearColour = std::nullopt,
+				},
+				RenderAttachment {
+					.imageAttachment = m_GBufferTextures.at(GBufferResources::Normals),
+					.imageLayout = ImageLayout::AttachmentOptimal,
+					.load = LoadAttachment::DontCare,
+					.store = StoreAttachment::Store,
+					.clearColour = std::nullopt,
+				},
+			};
+
+			struct PushConstantData
+			{
+				uint64_t megaBuffer;
+				uSize GeometryBuffer;
+				uSize MaterialBuffer;
+				uSize drawData;
+				uSize vertexPositions;
+				Vec2i32 resolution;
+				float nearPlane;
+			};
+
+			const PushConstantData pushConstantData {
+				.megaBuffer = m_Scene->GetDeviceMegaBufferPtr(),
+				.GeometryBuffer = m_Scene->GetDeviceGeometryBufferPtr(),
+				.MaterialBuffer = m_Scene->GetDeviceMaterialBufferPtr(),
+				.drawData = m_Scene->GetDeviceDrawDataBufferPtr(),
+				.vertexPositions = m_Scene->GetDeviceVertexPositionsBufferPtr(),
+				.resolution = m_RayTracingResolution,
+				.nearPlane = gNearClip
+			};
+
+			static_assert(sizeof(PushConstantData) <= 128, "GBuffer push constant size too big max size is 128 bytes");
+
+			m_GBufferPass = Renderer::GetStaticRenderPass();
+			Renderer::TransitionImage(m_GBufferPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_VIEWZ), AccessMask::ColorAttachmentWrite, StageMask::ColorAttachmentOutput, ImageLayout::AttachmentOptimal);
+			Renderer::TransitionImage(m_GBufferPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_MV), AccessMask::ColorAttachmentWrite, StageMask::ColorAttachmentOutput, ImageLayout::AttachmentOptimal);
+			Renderer::TransitionImage(m_GBufferPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_NORMAL_ROUGHNESS), AccessMask::ColorAttachmentWrite, StageMask::ColorAttachmentOutput, ImageLayout::AttachmentOptimal);
+			Renderer::TransitionImage(m_GBufferPass, m_GBufferTextures.at(GBufferResources::DiffFactor), AccessMask::ColorAttachmentWrite, StageMask::ColorAttachmentOutput, ImageLayout::AttachmentOptimal);
+			Renderer::TransitionImage(m_GBufferPass, m_GBufferTextures.at(GBufferResources::SpecFactor), AccessMask::ColorAttachmentWrite, StageMask::ColorAttachmentOutput, ImageLayout::AttachmentOptimal);
+			Renderer::TransitionImage(m_GBufferPass, m_GBufferTextures.at(GBufferResources::Emission), AccessMask::ColorAttachmentWrite, StageMask::ColorAttachmentOutput, ImageLayout::AttachmentOptimal);
+			Renderer::TransitionImage(m_GBufferPass, m_GBufferTextures.at(GBufferResources::BaseColourMetal), AccessMask::ColorAttachmentWrite, StageMask::ColorAttachmentOutput, ImageLayout::AttachmentOptimal);
+			Renderer::TransitionImage(m_GBufferPass, m_GBufferTextures.at(GBufferResources::Normals), AccessMask::ColorAttachmentWrite, StageMask::ColorAttachmentOutput, ImageLayout::AttachmentOptimal);
+			Renderer::BeginRasterPass(m_GBufferPass, renderAttachments, m_GBufferTextures.at(GBufferResources::Depth), m_RayTracingResolution);
+			Renderer::IndexBufferBind(m_GBufferPass, m_Scene->GetDeviceMegaBuffer(), m_Scene->GetIndexBufferOffsetInU32());
+			Renderer::PipelineBind(m_GBufferPass, *m_GBufferOpaqueShader);
+			Renderer::PushConstant(m_GBufferPass, *m_GBufferOpaqueShader, sizeof(PushConstantData), &pushConstantData);
+			Renderer::DrawIndexedIndirect(m_GBufferPass, m_Scene->GetDeviceIndirectBuffer(), 0, m_Scene->GetOpaqueDrawCount());
+			if (m_EnableAlphaTestedGeometry)
+			{
+				Renderer::PipelineBind(m_GBufferPass, *m_GBufferAlphaTestedShader);
+				Renderer::PushConstant(m_GBufferPass, *m_GBufferAlphaTestedShader, sizeof(PushConstantData), &pushConstantData);
+				Renderer::DrawIndexedIndirect(m_GBufferPass, m_Scene->GetDeviceIndirectBuffer(), m_Scene->GetOpaqueDrawCount(), m_Scene->GetAlphaTestedDrawCount());
+			}
+			Renderer::EndRasterPass(m_GBufferPass);
+			Renderer::EndPass(m_GBufferPass);
+		}
+
 		m_RayTracingRenderPass = Renderer::GetStaticRayTracingPass();
-		Renderer::TransitionImage(m_RayTracingRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_VIEWZ), AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
-		Renderer::TransitionImage(m_RayTracingRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_MV), AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
-		Renderer::TransitionImage(m_RayTracingRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_NORMAL_ROUGHNESS), AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
+		Renderer::TransitionImage(m_RayTracingRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_VIEWZ), AccessMask::ShaderRead | AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
+		Renderer::TransitionImage(m_RayTracingRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_MV), AccessMask::ShaderRead | AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
+		Renderer::TransitionImage(m_RayTracingRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_NORMAL_ROUGHNESS), AccessMask::ShaderRead | AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
+		Renderer::TransitionImage(m_RayTracingRenderPass, m_GBufferTextures.at(GBufferResources::BaseColourMetal), AccessMask::ShaderRead, StageMask::RayTracing, ImageLayout::General);
+		Renderer::TransitionImage(m_RayTracingRenderPass, m_GBufferTextures.at(GBufferResources::Normals), AccessMask::ShaderRead, StageMask::RayTracing, ImageLayout::General);
+		Renderer::TransitionImage(m_RayTracingRenderPass, m_GBufferTextures.at(GBufferResources::DiffFactor), AccessMask::ShaderRead | AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
+		Renderer::TransitionImage(m_RayTracingRenderPass, m_GBufferTextures.at(GBufferResources::SpecFactor), AccessMask::ShaderRead | AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
 		Renderer::TransitionImage(m_RayTracingRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST), AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
 		Renderer::TransitionImage(m_RayTracingRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST), AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
 		Renderer::TransitionImage(m_RayTracingRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_PENUMBRA), AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
-		Renderer::TransitionImage(m_RayTracingRenderPass, m_DemodulatedTextures.at(0), AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
-		Renderer::TransitionImage(m_RayTracingRenderPass, m_DemodulatedTextures.at(1), AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
-		Renderer::TransitionImage(m_RayTracingRenderPass, m_DemodulatedTextures.at(2), AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
-		Renderer::TransitionImage(m_RayTracingRenderPass, m_DemodulatedTextures.at(3), AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
+		Renderer::TransitionImage(m_RayTracingRenderPass, m_GBufferTextures.at(GBufferResources::Emission), AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
+		Renderer::TransitionImage(m_RayTracingRenderPass, m_GBufferTextures.at(GBufferResources::SigmaLight), AccessMask::ShaderWrite, StageMask::RayTracing, ImageLayout::General);
 		Renderer::PipelineBind(m_RayTracingRenderPass, *m_RayTracingShader);
-		Renderer::PushConstant(m_RayTracingRenderPass, *m_RayTracingShader, sizeof(PushConstantData), &pushConstantData);
+		{
+			struct PushConstantData
+			{
+				uSize megaBuffer;
+				uSize GeometryBuffer;
+				uSize MaterialBuffer;
+				uSize LightsBuffer;
+				u32 numberOfLights;
+				u32 numberOfBounces;
+				u32 numberOfSamples;
+				i32 SigmaLightIndex;
+			};
+
+			const PushConstantData pushConstantData {
+				.megaBuffer = m_Scene->GetDeviceMegaBufferPtr(),
+				.GeometryBuffer = m_Scene->GetDeviceGeometryBufferPtr(),
+				.MaterialBuffer = m_Scene->GetDeviceMaterialBufferPtr(),
+				.LightsBuffer = m_Scene->GetDeviceLightBufferPtr(),
+				.numberOfLights = m_Scene->GetNumberOfLights(),
+				.numberOfBounces = static_cast<u32>(m_NumberOfBounces),
+				.numberOfSamples = m_NumberOfSamples,
+				.SigmaLightIndex = m_Scene->GetSelectedSunLightIndex().has_value() ? static_cast<i32>(m_Scene->GetSelectedSunLightIndex().value().first) : -1,
+			};
+
+			static_assert(sizeof(PushConstantData) <= 128, "RayTracer push constant size too big max size is 128 bytes");
+
+			Renderer::PushConstant(m_RayTracingRenderPass, *m_RayTracingShader, sizeof(PushConstantData), &pushConstantData);
+		}
 		Renderer::RayTrace(m_RayTracingRenderPass, *m_RayTracingShader, m_RayTracingResolution.x, m_RayTracingResolution.y, 1);
 		Renderer::TransitionImage(m_RayTracingRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_VIEWZ), AccessMask::ShaderRead, StageMask::ComputeShader, ImageLayout::General);
 		Renderer::TransitionImage(m_RayTracingRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_MV), AccessMask::ShaderRead, StageMask::ComputeShader, ImageLayout::General);
@@ -537,18 +666,20 @@ namespace OWC
 		Renderer::TransitionImage(m_DisplayRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST), AccessMask::ShaderRead, StageMask::FragmentShader, ImageLayout::ShaderReadOnlyOptimal);
 		Renderer::TransitionImage(m_DisplayRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY), AccessMask::ShaderRead, StageMask::FragmentShader, ImageLayout::ShaderReadOnlyOptimal);
 		Renderer::TransitionImage(m_DisplayRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::OUT_VALIDATION), AccessMask::ShaderRead, StageMask::FragmentShader, ImageLayout::ShaderReadOnlyOptimal);
-		Renderer::TransitionImage(m_DisplayRenderPass, m_DemodulatedTextures.at(0), AccessMask::ShaderRead, StageMask::FragmentShader, ImageLayout::ShaderReadOnlyOptimal);
-		Renderer::TransitionImage(m_DisplayRenderPass, m_DemodulatedTextures.at(1), AccessMask::ShaderRead, StageMask::FragmentShader, ImageLayout::ShaderReadOnlyOptimal);
-		Renderer::TransitionImage(m_DisplayRenderPass, m_DemodulatedTextures.at(2), AccessMask::ShaderRead, StageMask::FragmentShader, ImageLayout::ShaderReadOnlyOptimal);
-		Renderer::TransitionImage(m_DisplayRenderPass, m_DemodulatedTextures.at(3), AccessMask::ShaderRead, StageMask::FragmentShader, ImageLayout::ShaderReadOnlyOptimal);
+		Renderer::TransitionImage(m_DisplayRenderPass, m_GBufferTextures.at(GBufferResources::DiffFactor), AccessMask::ShaderRead, StageMask::FragmentShader, ImageLayout::ShaderReadOnlyOptimal);
+		Renderer::TransitionImage(m_DisplayRenderPass, m_GBufferTextures.at(GBufferResources::SpecFactor), AccessMask::ShaderRead, StageMask::FragmentShader, ImageLayout::ShaderReadOnlyOptimal);
+		Renderer::TransitionImage(m_DisplayRenderPass, m_GBufferTextures.at(GBufferResources::Emission), AccessMask::ShaderRead, StageMask::FragmentShader, ImageLayout::ShaderReadOnlyOptimal);
+		Renderer::TransitionImage(m_DisplayRenderPass, m_GBufferTextures.at(GBufferResources::SigmaLight), AccessMask::ShaderRead, StageMask::FragmentShader, ImageLayout::ShaderReadOnlyOptimal);
 		Renderer::BeginRasterPass(m_DisplayRenderPass);
 		Renderer::PipelineBind(m_DisplayRenderPass, *m_DisplayShader);
 		Renderer::Draw(m_DisplayRenderPass, 6);
 		Renderer::EndRasterPass(m_DisplayRenderPass);
-		Renderer::TransitionImage(m_DisplayRenderPass, m_DemodulatedTextures.at(0), AccessMask::None, StageMask::TopOfPipe, ImageLayout::General);
-		Renderer::TransitionImage(m_DisplayRenderPass, m_DemodulatedTextures.at(1), AccessMask::None, StageMask::TopOfPipe, ImageLayout::General);
-		Renderer::TransitionImage(m_DisplayRenderPass, m_DemodulatedTextures.at(2), AccessMask::None, StageMask::TopOfPipe, ImageLayout::General);
-		Renderer::TransitionImage(m_DisplayRenderPass, m_DemodulatedTextures.at(3), AccessMask::None, StageMask::TopOfPipe, ImageLayout::General);
+		Renderer::TransitionImage(m_DisplayRenderPass, m_GBufferTextures.at(GBufferResources::DiffFactor), AccessMask::None, StageMask::TopOfPipe, ImageLayout::General);
+		Renderer::TransitionImage(m_DisplayRenderPass, m_GBufferTextures.at(GBufferResources::SpecFactor), AccessMask::None, StageMask::TopOfPipe, ImageLayout::General);
+		Renderer::TransitionImage(m_DisplayRenderPass, m_GBufferTextures.at(GBufferResources::Emission), AccessMask::None, StageMask::TopOfPipe, ImageLayout::General);
+		Renderer::TransitionImage(m_DisplayRenderPass, m_GBufferTextures.at(GBufferResources::SigmaLight), AccessMask::None, StageMask::TopOfPipe, ImageLayout::General);
+		Renderer::TransitionImage(m_DisplayRenderPass, m_GBufferTextures.at(GBufferResources::BaseColourMetal), AccessMask::None, StageMask::TopOfPipe, ImageLayout::General);
+		Renderer::TransitionImage(m_DisplayRenderPass, m_GBufferTextures.at(GBufferResources::Normals), AccessMask::None, StageMask::TopOfPipe, ImageLayout::General);
 		Renderer::TransitionImage(m_DisplayRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_VIEWZ), AccessMask::ShaderRead, StageMask::ComputeShader, ImageLayout::General);
 		Renderer::TransitionImage(m_DisplayRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST), AccessMask::ShaderRead, StageMask::ComputeShader, ImageLayout::General);
 		Renderer::TransitionImage(m_DisplayRenderPass, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST), AccessMask::ShaderRead, StageMask::ComputeShader, ImageLayout::General);
@@ -569,20 +700,148 @@ namespace OWC
 				BindingDescription {
 					.descriptorCount = 1,
 					.binding = 0,
+					.descriptorType = DescriptorType::UniformBuffer,
+					.stageFlags = ShaderType::Vertex | ShaderType::Fragment,
+				},
+				BindingDescription {
+					.descriptorCount = 1,
+					.binding = 1,
+					.descriptorType = DescriptorType::Sampler,
+					.stageFlags = ShaderType::Fragment,
+				},
+				BindingDescription {
+					.descriptorCount = 1,
+					.binding = 2,
+					.descriptorType = DescriptorType::SampledImage,
+					.stageFlags = ShaderType::Fragment,
+				},
+				BindingDescription {
+					.descriptorCount = 1,
+					.binding = 3,
+					.descriptorType = DescriptorType::SampledImage,
+					.stageFlags = ShaderType::Fragment,
+				},
+				BindingDescription {
+					.descriptorCount = 1,
+					.binding = 4,
+					.descriptorType = DescriptorType::SampledImage,
+					.stageFlags = ShaderType::Fragment,
+				},
+				BindingDescription {
+					.descriptorCount = 1,
+					.binding = 5,
+					.descriptorType = DescriptorType::SampledImage,
+					.stageFlags = ShaderType::Fragment,
+				},
+			};
+
+			static constexpr auto makeShaderDatas = [][[nodiscard]](const std::span<const u32> code, const std::string_view vertexShaderEntryPoint) constexpr noexcept -> auto {
+				return std::array {
+					ShaderData {
+						.bytecode = code,
+						.type = ShaderType::Vertex,
+						.language = ShaderData::ShaderLanguage::SPIRV,
+						.descriptorType = bindingDescriptions,
+						.entryPoint = "VSMain",
+					},
+					ShaderData {
+						.bytecode = code,
+						.type = ShaderType::Fragment,
+						.language = ShaderData::ShaderLanguage::SPIRV,
+						.descriptorType = {},
+						.entryPoint = vertexShaderEntryPoint,
+					}
+				};
+			};
+
+#if defined(__has_embed) && DIST
+#if __has_embed("../../../ShaderSrc/GPURayTracerShaders/GBuffer.spv") == __STDC_EMBED_FOUND__
+#if defined(__clang__)
+#  pragma clang diagnostic push
+#  pragma clang diagnostic ignored "-Wc23-extensions"
+#endif
+			static constexpr unsigned char spvBytes[] = {
+#embed "../../../ShaderSrc/GPURayTracerShaders/GBuffer.spv"
+			};
+#if defined(__clang__)
+#  pragma clang diagnostic pop
+#endif
+
+			static constexpr auto shaderSrc = spvBytesToDWords(spvBytes);
+			static_assert(shaderSrc[0] == 0x07230203, "bad SPIR-V magic");
+
+			static constexpr auto shaderDatasOpaque = makeShaderDatas(shaderSrc, "PSOpaque");
+			static constexpr auto shaderDatasAlphaTested = makeShaderDatas(shaderSrc, "PSAlphaTested");
+#else
+#warning "Unable to load GBuffer.spv to embed the shader"
+#endif
+#else
+			const auto shaderSrc = LoadFileToBytecode<u32>("ShaderSrc/GPURayTracerShaders/GBuffer.spv");
+
+			if (!shaderSrc.has_value())
+				Log<LogLevel::Critical>("Failed to load ray tracing display shader SPIR-V bytecode"); // TODO: make this fail gracefully and boot the user back to the launch screen
+
+			const auto shaderDatasOpaque = makeShaderDatas(shaderSrc.value(), "PSOpaque");
+			const auto shaderDatasAlphaTested = makeShaderDatas(shaderSrc.value(), "PSAlphaTested");
+#endif
+
+			// MATCH: SV_Target0-7 in GBuffer.slang and the image formats in the attachment array in SetupRenderPass
+			static constexpr std::array gBufferColourAttachments = {
+				ColourAttachmentDescription { .format = Format::R32_SFloat },          // view Z
+				ColourAttachmentDescription { .format = Format::R16G16B16A16_SFloat }, // motion
+				ColourAttachmentDescription { .format = Format::R10G10B10A2_UNorm },   // normal + roughness
+				ColourAttachmentDescription { .format = Format::R16G16B16A16_SFloat }, // diffuse factor
+				ColourAttachmentDescription { .format = Format::R16G16B16A16_SFloat }, // specular factor
+				ColourAttachmentDescription { .format = Format::R16G16B16A16_SFloat }, // emission
+				ColourAttachmentDescription { .format = Format::R16G16B16A16_SFloat }, // base colour + metallic
+				ColourAttachmentDescription { .format = Format::R16G16B16A16_SFloat }, // shading + geometric normals
+			};
+
+			static constexpr PipelineAttachments gBufferAttachments {
+				.colourAttachments = gBufferColourAttachments,
+				.depthAttachment = DepthAttachmentDescription {
+					.format = Format::D32_SFloat,
+					.compareOp = CompareOp::Greater, // reverse-Z: clear depth to 0
+					.depthWrite = true,
+				},
+			};
+
+			m_GBufferOpaqueShader = BaseShader::CreateShader(shaderDatasOpaque, {}, {}, gBufferAttachments);
+			m_GBufferAlphaTestedShader = BaseShader::CreateShader(shaderDatasAlphaTested, {}, {}, gBufferAttachments);
+
+			const auto bindShaderBindings = [&][[nodiscard]](const std::unique_ptr<BaseShader>& shader) noexcept -> auto
+			{
+				shader->BindUniform(0, m_RayTracingGPUDataBuffer);
+				shader->BindSampler2D(1, m_Scene->GetTextureArraySampler());
+				shader->BindTextureArray(2, m_Scene->GetColourTextureArray());
+				shader->BindTextureArray(3, m_Scene->GetNormalTextureArray());
+				shader->BindTextureArray(4, m_Scene->GetMetallicRoughnessTextureArray());
+				shader->BindTextureArray(5, m_Scene->GetEmissiveTextureArray());
+			};
+
+			bindShaderBindings(m_GBufferOpaqueShader);
+			bindShaderBindings(m_GBufferAlphaTestedShader);
+		}
+
+		{
+			static constexpr std::array bindingDescriptions = {
+				BindingDescription {
+					.descriptorCount = 1,
+					.binding = 0,
 					.descriptorType = DescriptorType::StorageImage,
-					.stageFlags = ShaderType::RayClosestHit | ShaderType::RayMiss,
+					.stageFlags = ShaderType::RayGen,
 				},
 				BindingDescription {
 					.descriptorCount = 1,
 					.binding = 1,
 					.descriptorType = DescriptorType::StorageImage,
-					.stageFlags = ShaderType::RayClosestHit | ShaderType::RayMiss,
+					.stageFlags = ShaderType::RayGen,
 				},
 				BindingDescription {
 					.descriptorCount = 1,
 					.binding = 2,
 					.descriptorType = DescriptorType::StorageImage,
-					.stageFlags = ShaderType::RayClosestHit | ShaderType::RayMiss,
+					.stageFlags = ShaderType::RayGen,
 				},
 				BindingDescription {
 					.descriptorCount = 1,
@@ -600,71 +859,83 @@ namespace OWC
 					.descriptorCount = 1,
 					.binding = 5,
 					.descriptorType = DescriptorType::StorageImage,
-					.stageFlags = ShaderType::RayClosestHit,
+					.stageFlags = ShaderType::RayGen,
 				},
 				BindingDescription {
 					.descriptorCount = 1,
 					.binding = 6,
 					.descriptorType = DescriptorType::StorageImage,
-					.stageFlags = ShaderType::RayClosestHit | ShaderType::RayMiss,
+					.stageFlags = ShaderType::RayGen,
 				},
 				BindingDescription {
 					.descriptorCount = 1,
 					.binding = 7,
 					.descriptorType = DescriptorType::StorageImage,
-					.stageFlags = ShaderType::RayClosestHit | ShaderType::RayMiss,
+					.stageFlags = ShaderType::RayGen,
 				},
 				BindingDescription {
 					.descriptorCount = 1,
 					.binding = 8,
 					.descriptorType = DescriptorType::StorageImage,
-					.stageFlags = ShaderType::RayClosestHit | ShaderType::RayMiss,
+					.stageFlags = ShaderType::RayGen,
 				},
 				BindingDescription {
 					.descriptorCount = 1,
 					.binding = 9,
 					.descriptorType = DescriptorType::StorageImage,
-					.stageFlags = ShaderType::RayClosestHit,
+					.stageFlags = ShaderType::RayGen,
 				},
 				BindingDescription {
 					.descriptorCount = 1,
 					.binding = 10,
+					.descriptorType = DescriptorType::StorageImage,
+					.stageFlags = ShaderType::RayGen,
+				},
+				BindingDescription {
+					.descriptorCount = 1,
+					.binding = 11,
+					.descriptorType = DescriptorType::StorageImage,
+					.stageFlags = ShaderType::RayGen,
+				},
+				BindingDescription {
+					.descriptorCount = 1,
+					.binding = 12,
 					.descriptorType = DescriptorType::TLAS,
 					.stageFlags = ShaderType::RayGen | ShaderType::RayClosestHit | ShaderType::RayAnyHit,
 				},
 				BindingDescription {
 					.descriptorCount = 1,
-					.binding = 11,
+					.binding = 13,
 					.descriptorType = DescriptorType::UniformBuffer,
 					.stageFlags = ShaderType::RayGen | ShaderType::RayAnyHit | ShaderType::RayClosestHit | ShaderType::RayMiss,
 				},
 				BindingDescription {
 					.descriptorCount = 1,
-					.binding = 12,
+					.binding = 14,
 					.descriptorType = DescriptorType::Sampler,
 					.stageFlags = ShaderType::RayClosestHit | ShaderType::RayAnyHit,
 				},
 				BindingDescription {
 					.descriptorCount = 1,
-					.binding = 13,
+					.binding = 15,
 					.descriptorType = DescriptorType::SampledImage,
 					.stageFlags = ShaderType::RayClosestHit | ShaderType::RayAnyHit,
 				},
 				BindingDescription {
 					.descriptorCount = 1,
-					.binding = 14,
+					.binding = 16,
 					.descriptorType = DescriptorType::SampledImage,
 					.stageFlags = ShaderType::RayClosestHit,
 				},
 				 BindingDescription{
 					.descriptorCount = 1,
-					.binding = 15,
+					.binding = 17,
 					.descriptorType = DescriptorType::SampledImage,
 					.stageFlags = ShaderType::RayClosestHit,
 				},
 				BindingDescription {
 					.descriptorCount = 1,
-					.binding = 16,
+					.binding = 18,
 					.descriptorType = DescriptorType::SampledImage,
 					.stageFlags = ShaderType::RayClosestHit,
 				},
@@ -703,7 +974,8 @@ namespace OWC
 				};
 			};
 
-#if defined(__has_embed) && __has_embed("../../../ShaderSrc/GPURayTracerShaders/RayTracing.spv") == __STDC_EMBED_FOUND__ && __has_embed("../../../ShaderSrc/GPURayTracerShaders/RayTracing_SER.spv") == __STDC_EMBED_FOUND__ && DIST
+#if defined(__has_embed) && DIST
+#if __has_embed("../../../ShaderSrc/GPURayTracerShaders/RayTracing.spv") == __STDC_EMBED_FOUND__ && __has_embed("../../../ShaderSrc/GPURayTracerShaders/RayTracing_SER.spv") == __STDC_EMBED_FOUND__
 #if defined(__clang__)
 #  pragma clang diagnostic push
 #  pragma clang diagnostic ignored "-Wc23-extensions"
@@ -727,6 +999,9 @@ namespace OWC
 
 			m_RayTracingShader = BaseShader::CreateRTShader(Renderer::HasShaderExecutionReorderingSupport() ? shaderDatasSER : shaderDatas);
 #else
+#warning "Unable to find RayTracing.spv and/or RayTracing_SER.spv to embed the shaders"
+#endif
+#else
 			static constexpr std::string_view shaderPathSER = "ShaderSrc/GPURayTracerShaders/RayTracing_SER.spv";
 			static constexpr std::string_view shaderPath = "ShaderSrc/GPURayTracerShaders/RayTracing.spv";
 
@@ -740,20 +1015,25 @@ namespace OWC
 			m_RayTracingShader->BindTexture(0, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_VIEWZ), DescriptorType::StorageImage);
 			m_RayTracingShader->BindTexture(1, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_MV), DescriptorType::StorageImage);
 			m_RayTracingShader->BindTexture(2, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_NORMAL_ROUGHNESS), DescriptorType::StorageImage);
-			m_RayTracingShader->BindTexture(3, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST), DescriptorType::StorageImage);
-			m_RayTracingShader->BindTexture(4, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST), DescriptorType::StorageImage);
-			m_RayTracingShader->BindTexture(5, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_PENUMBRA), DescriptorType::StorageImage);
-			m_RayTracingShader->BindTexture(6, m_DemodulatedTextures.at(0), DescriptorType::StorageImage);
-			m_RayTracingShader->BindTexture(7, m_DemodulatedTextures.at(1), DescriptorType::StorageImage);
-			m_RayTracingShader->BindTexture(8, m_DemodulatedTextures.at(2), DescriptorType::StorageImage);
-			m_RayTracingShader->BindTexture(9, m_DemodulatedTextures.at(3), DescriptorType::StorageImage);
-			m_RayTracingShader->BindTLAS(10, m_Scene->GetTLAS());
-			m_RayTracingShader->BindUniform(11, m_RayTracingGPUDataBuffer);
-			m_RayTracingShader->BindSampler2D(12, m_Scene->GetTextureArraySampler());
-			m_RayTracingShader->BindTextureArray(13, m_Scene->GetColourTextureArray());
-			m_RayTracingShader->BindTextureArray(14, m_Scene->GetNormalTextureArray());
-			m_RayTracingShader->BindTextureArray(15, m_Scene->GetMetallicRoughnessTextureArray());
-			m_RayTracingShader->BindTextureArray(16, m_Scene->GetEmissiveTextureArray());
+			m_RayTracingShader->BindTexture(3, m_GBufferTextures.at(GBufferResources::BaseColourMetal), DescriptorType::StorageImage);
+			m_RayTracingShader->BindTexture(4, m_GBufferTextures.at(GBufferResources::Normals), DescriptorType::StorageImage);
+			m_RayTracingShader->BindTexture(5, m_GBufferTextures.at(GBufferResources::DiffFactor), DescriptorType::StorageImage);
+			m_RayTracingShader->BindTexture(6, m_GBufferTextures.at(GBufferResources::SpecFactor), DescriptorType::StorageImage);
+
+			m_RayTracingShader->BindTexture(7, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST), DescriptorType::StorageImage);
+			m_RayTracingShader->BindTexture(8, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST), DescriptorType::StorageImage);
+			m_RayTracingShader->BindTexture(9, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_PENUMBRA), DescriptorType::StorageImage);
+
+			m_RayTracingShader->BindTexture(10, m_GBufferTextures.at(GBufferResources::Emission), DescriptorType::StorageImage);
+			m_RayTracingShader->BindTexture(11, m_GBufferTextures.at(GBufferResources::SigmaLight), DescriptorType::StorageImage);
+
+			m_RayTracingShader->BindTLAS(12, m_Scene->GetTLAS());
+			m_RayTracingShader->BindUniform(13, m_RayTracingGPUDataBuffer);
+			m_RayTracingShader->BindSampler2D(14, m_Scene->GetTextureArraySampler());
+			m_RayTracingShader->BindTextureArray(15, m_Scene->GetColourTextureArray());
+			m_RayTracingShader->BindTextureArray(16, m_Scene->GetNormalTextureArray());
+			m_RayTracingShader->BindTextureArray(17, m_Scene->GetMetallicRoughnessTextureArray());
+			m_RayTracingShader->BindTextureArray(18, m_Scene->GetEmissiveTextureArray());
 		}
 
 		{
@@ -844,7 +1124,28 @@ namespace OWC
 				},
 			};
 
-#if defined(__has_embed) && __has_embed("../../../ShaderSrc/GPURayTracerShaders/DisplayImage.spv") == __STDC_EMBED_FOUND__ && DIST
+			static constexpr auto makeShaderDatas = [][[nodiscard]](const std::span<const u32> code) constexpr noexcept -> auto
+			{
+				return std::array {
+					ShaderData {
+						.bytecode = code,
+						.type = ShaderType::Vertex,
+						.language = ShaderData::ShaderLanguage::SPIRV,
+						.descriptorType = {},
+						.entryPoint = "vertexMain"
+					},
+					ShaderData {
+						.bytecode = code,
+						.type = ShaderType::Fragment,
+						.language = ShaderData::ShaderLanguage::SPIRV,
+						.descriptorType = fragmentBindingDescriptions,
+						.entryPoint = "fragmentMain"
+					}
+				};
+			};
+
+#if defined(__has_embed) && DIST
+#if __has_embed("../../../ShaderSrc/GPURayTracerShaders/DisplayImage.spv") == __STDC_EMBED_FOUND__
 #if defined(__clang__)
 #  pragma clang diagnostic push
 #  pragma clang diagnostic ignored "-Wc23-extensions"
@@ -859,53 +1160,24 @@ namespace OWC
 			static constexpr auto shaderSrc = spvBytesToDWords(spvBytes);
 			static_assert(shaderSrc[0] == 0x07230203, "bad SPIR-V magic");
 
-			static constexpr std::array shaderDatas = {
-				ShaderData {
-					.bytecode = shaderSrc,
-					.type = ShaderType::Vertex,
-					.language = ShaderData::ShaderLanguage::SPIRV,
-					.descriptorType = {},
-					.entryPoint = "vertexMain",
-				},
-				ShaderData {
-					.bytecode = shaderSrc,
-					.type = ShaderType::Fragment,
-					.language = ShaderData::ShaderLanguage::SPIRV,
-					.descriptorType = fragmentBindingDescriptions,
-					.entryPoint = "fragmentMain",
-				},
-			};
+			static constexpr std::array shaderDatas = makeShaderDatas(shaderSrc);
+#endif
 #else
 			auto shaderSrc = LoadFileToBytecode<u32>("ShaderSrc/GPURayTracerShaders/DisplayImage.spv");
 
 			if (!shaderSrc.has_value())
 				Log<LogLevel::Critical>("Failed to load ray tracing display shader SPIR-V bytecode"); // TODO: make this fail gracefully and boot the user back to the launch screen
 
-			const std::array shaderDatas = {
-				ShaderData {
-					.bytecode = shaderSrc.value(),
-					.type = ShaderType::Vertex,
-					.language = ShaderData::ShaderLanguage::SPIRV,
-					.descriptorType = {},
-					.entryPoint = "vertexMain"
-				},
-				ShaderData {
-					.bytecode = shaderSrc.value(),
-					.type = ShaderType::Fragment,
-					.language = ShaderData::ShaderLanguage::SPIRV,
-					.descriptorType = fragmentBindingDescriptions,
-					.entryPoint = "fragmentMain"
-				}
-			};
+			const auto shaderDatas = makeShaderDatas(shaderSrc.value());
 #endif
 
 			m_DisplayShader = BaseShader::CreateShader(shaderDatas);
 			m_DisplayShader->BindUniform(0, m_UniformBuffer);
 			m_DisplayShader->BindUniform(1, Renderer::GetDynamicRageUniformBuffer());
-			m_DisplayShader->BindTexture(2, m_DemodulatedTextures.at(0), DescriptorType::CombinedImageSampler);
-			m_DisplayShader->BindTexture(3, m_DemodulatedTextures.at(1), DescriptorType::CombinedImageSampler);
-			m_DisplayShader->BindTexture(4, m_DemodulatedTextures.at(2), DescriptorType::CombinedImageSampler);
-			m_DisplayShader->BindTexture(5, m_DemodulatedTextures.at(3), DescriptorType::CombinedImageSampler);
+			m_DisplayShader->BindTexture(2, m_GBufferTextures.at(GBufferResources::DiffFactor), DescriptorType::CombinedImageSampler);
+			m_DisplayShader->BindTexture(3, m_GBufferTextures.at(GBufferResources::SpecFactor), DescriptorType::CombinedImageSampler);
+			m_DisplayShader->BindTexture(4, m_GBufferTextures.at(GBufferResources::Emission), DescriptorType::CombinedImageSampler);
+			m_DisplayShader->BindTexture(5, m_GBufferTextures.at(GBufferResources::SigmaLight), DescriptorType::CombinedImageSampler);
 			m_DisplayShader->BindTexture(6, m_NRDInputsAndOutputs.at(nrd::ResourceType::IN_VIEWZ), DescriptorType::CombinedImageSampler);
 			m_DisplayShader->BindTexture(7, m_NRDInputsAndOutputs.at(nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST), DescriptorType::CombinedImageSampler);
 			m_DisplayShader->BindTexture(8, m_NRDInputsAndOutputs.at(nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST), DescriptorType::CombinedImageSampler);
@@ -934,7 +1206,7 @@ namespace OWC
 		const auto& app = Application::GetConstInstance();
 		const auto aspect = static_cast<f32>(app.GetPixelWidth()) / static_cast<f32>(app.GetPixelHeight());
 		const float VFOV = 2.0f * glm::atan(glm::tan(glm::radians(m_HFOV) / 2.0f) / aspect);
-		const auto projectionMatrix = glm::perspective(VFOV, aspect, 0.1f, 100.0f);
+		const auto projectionMatrix = glm::perspective(VFOV, aspect, gNearClip, 100.0f);
 
 		const Vec3 rotation = Vec3(-1.0, 1.0, 1.0) * glm::radians(m_CameraRotation) + Vec3(glm::pi<f32>(), 0.0f, 0.0f);
 		const Mat4 rotMat = glm::eulerAngleYXZ(rotation.y, rotation.x, rotation.z);
