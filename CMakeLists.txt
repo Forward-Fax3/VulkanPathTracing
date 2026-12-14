@@ -1,8 +1,14 @@
 ﻿cmake_minimum_required(VERSION 4.1)
 project(OOPWithCpp LANGUAGES CXX C)
 
-set(CMAKE_CXX_STANDARD 26)
-set(CMAKE_CXX_STANDARD_REQUIRED 23)
+# Use C++26 when the compiler supports it, otherwise require C++23 as the minimum.
+if ("cxx_std_26" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+    set(CMAKE_CXX_STANDARD 26)
+else()
+    set(CMAKE_CXX_STANDARD 23)
+endif()
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+message(STATUS "Using C++${CMAKE_CXX_STANDARD}")
 set(CMAKE_CXX_EXTENSIONS ON)
 set(CMAKE_C_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED OFF)
@@ -23,10 +29,10 @@ find_library(Polly_LIBRARY NAMES LLVMPolly.so PATHS /usr/lib ${LLVM_LIB_PATHS} N
 if (Polly_LIBRARY AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     set(Polly_FLAGS
             -fplugin=${Polly_LIBRARY}
-            "SHELL:-mllvm -polly"
-            "SHELL:-mllvm -polly-vectorizer=stripmine"
-            "SHELL:-mllvm -polly-position=before-vectorizer"
-            "SHELL:-mllvm -polly-parallel"
+            -mllvm=-polly
+            -mllvm=-polly-vectorizer=stripmine
+            -mllvm=-polly-position=before-vectorizer
+            -mllvm=-polly-parallel
     )
     set(Polly_LINK_FLAGS -lgomp)
     message(STATUS "Polly found: ${Polly_LIBRARY}")
