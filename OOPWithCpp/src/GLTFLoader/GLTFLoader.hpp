@@ -31,6 +31,7 @@ namespace OWC
         [[nodiscard]] const std::shared_ptr<Graphics::GeneralBuffer>& GetDeviceMegaBuffer() const { return m_GPUBuffer; }
         [[nodiscard]] uSize GetDrawDataBufferPtr() const { return m_DrawDataBuffer->GetDeviceBufferPtr(); }
         [[nodiscard]] uSize GetVertexPositionsBufferPtr() const { return m_GPUBuffer->GetDeviceBufferPtr() + m_VertexPositionsBufferOffset; }
+        [[nodiscard]] uSize GetVertexDataBufferPtr() const { return m_GPUBuffer->GetDeviceBufferPtr() + m_VertexBufferOffset; }
         [[nodiscard]] uSize GetDeviceGeometryBufferPtr() const { return m_GPUBuffer->GetDeviceBufferPtr() + m_GeometryBufferOffset; }
         [[nodiscard]] uSize GetDeviceMaterialBufferPtr() const { return m_GPUBuffer->GetDeviceBufferPtr() + m_MaterialBufferOffset; }
         [[nodiscard]] uSize GetLightBufferPtr() const { return m_GPUBuffer->GetDeviceBufferPtr() + m_LightBufferOffset; }

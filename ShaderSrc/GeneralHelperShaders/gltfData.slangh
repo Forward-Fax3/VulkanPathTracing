@@ -6,6 +6,7 @@ struct GeometryDescriptor
     uint64_t indicesOffset;
     uint64_t vertexOffset;
     uint materialIndex;
+    uint pad; // pad to 24 bytes
 }
 
 // Mirrors GPUDrawData in SceneMesh.hpp (80 bytes). One per indirect draw, indexed by firstInstance.

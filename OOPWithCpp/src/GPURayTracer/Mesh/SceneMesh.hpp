@@ -18,7 +18,9 @@ namespace OWC
         u64 indicesOffset = 0;
         u64 vertexOffset = 0;
         u32 materialIndex = 0;
+        u32 pad = 0;
     };
+    static_assert(sizeof(GPUData) == 24, "GPUData must match GeometryDescriptor in gltfData.slangh");
 
     struct GPUDrawData
     {

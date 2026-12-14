@@ -13,6 +13,7 @@ struct PushConstantData
     float3* vertexPositions;
     uint2 resolution;
     float nearPlane;
+    VertexData* vertexData;
 };
 
 struct VSOut
@@ -86,15 +87,14 @@ float2 ProjectToRasterPixel(float4x4 worldToClip, float3 p)
 }
 
 [shader("vertex")]
-VSOut VSMain(uint localVertex : SV_VertexID,
-    uint globalVertex : SV_VulkanVertexID,
-    uint drawIndex : SV_VulkanInstanceID)
+VSOut VSMain(uint globalVertex : SV_VulkanVertexID, uint drawIndex : SV_VulkanInstanceID)
 {
+    static_assert(sizeof(GeometryDescriptor) == 24, "GeometryDescriptor must match the size of the c++ struct");
+
     const DrawData draw = PC.drawData[drawIndex];
-    const GeometryDescriptor geometry = PC.geometryData[draw.geometryIndex];
 
     const float3 position = PC.vertexPositions[globalVertex];
-    const VertexData vertex = reinterpret<VertexData*>(PC.mainBufferData + geometry.vertexOffset)[localVertex];
+    const VertexData vertex = PC.vertexData[globalVertex];
 
     float det;
     const float3x3 normalMatrix = NormalMatrix(draw.model, det);

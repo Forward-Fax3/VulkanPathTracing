@@ -19,6 +19,7 @@ namespace OWC
         [[nodiscard]] OWC_FORCE_INLINE uSize GetDeviceMegaBufferPtr() const override { return m_SponzaPalaceLoader.GetDeviceMegaBufferPtr(); }
         [[nodiscard]] OWC_FORCE_INLINE const std::shared_ptr<Graphics::GeneralBuffer>& GetDeviceMegaBuffer() const override { return m_SponzaPalaceLoader.GetDeviceMegaBuffer(); }
         [[nodiscard]] OWC_FORCE_INLINE uSize GetDeviceVertexPositionsBufferPtr() const override { return m_SponzaPalaceLoader.GetVertexPositionsBufferPtr(); }
+        [[nodiscard]] OWC_FORCE_INLINE uSize GetDeviceVertexDataBufferPtr() const override { return m_SponzaPalaceLoader.GetVertexDataBufferPtr(); }
         [[nodiscard]] OWC_FORCE_INLINE uSize GetDeviceDrawDataBufferPtr() const override { return m_SponzaPalaceLoader.GetDrawDataBufferPtr(); }
         [[nodiscard]] OWC_FORCE_INLINE uSize GetDeviceGeometryBufferPtr() const override { return m_SponzaPalaceLoader.GetDeviceGeometryBufferPtr(); }
         [[nodiscard]] OWC_FORCE_INLINE uSize GetDeviceMaterialBufferPtr() const override { return m_SponzaPalaceLoader.GetDeviceMaterialBufferPtr(); }

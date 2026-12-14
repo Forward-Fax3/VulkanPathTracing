@@ -566,6 +566,7 @@ namespace OWC
 				uSize vertexPositions;
 				Vec2i32 resolution;
 				float nearPlane;
+				uSize vertexData;
 			};
 
 			const PushConstantData pushConstantData {
@@ -575,7 +576,8 @@ namespace OWC
 				.drawData = m_Scene->GetDeviceDrawDataBufferPtr(),
 				.vertexPositions = m_Scene->GetDeviceVertexPositionsBufferPtr(),
 				.resolution = m_RayTracingResolution,
-				.nearPlane = gNearClip
+				.nearPlane = gNearClip,
+				.vertexData = m_Scene->GetDeviceVertexDataBufferPtr(),
 			};
 
 			static_assert(sizeof(PushConstantData) <= 128, "GBuffer push constant size too big max size is 128 bytes");
@@ -913,13 +915,13 @@ namespace OWC
 					.descriptorCount = 1,
 					.binding = 14,
 					.descriptorType = DescriptorType::Sampler,
-					.stageFlags = ShaderType::RayClosestHit | ShaderType::RayAnyHit,
+					.stageFlags = ShaderType::RayGen | ShaderType::RayClosestHit | ShaderType::RayAnyHit,
 				},
 				BindingDescription {
 					.descriptorCount = 1,
 					.binding = 15,
 					.descriptorType = DescriptorType::SampledImage,
-					.stageFlags = ShaderType::RayClosestHit | ShaderType::RayAnyHit,
+					.stageFlags = ShaderType::RayGen | ShaderType::RayClosestHit | ShaderType::RayAnyHit,
 				},
 				BindingDescription {
 					.descriptorCount = 1,

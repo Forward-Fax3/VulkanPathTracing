@@ -797,11 +797,13 @@ namespace OWC::Graphics
 		auto vulkan13features = vk::PhysicalDeviceVulkan13Features()
 			.setPNext(&vulkan14features)
 			.setSynchronization2(vk::True)
-			.setDynamicRendering(vk::True);
+			.setDynamicRendering(vk::True)
+			.setShaderDemoteToHelperInvocation(vk::True);
 
 		auto vulkan12features = vk::PhysicalDeviceVulkan12Features()
 			.setPNext(&vulkan13features)
 			.setScalarBlockLayout(vk::True)
+			.setShaderFloat16(vk::True)
 			.setBufferDeviceAddress(vk::True)
 			.setRuntimeDescriptorArray(vk::True)
 			.setDescriptorBindingPartiallyBound(vk::True)

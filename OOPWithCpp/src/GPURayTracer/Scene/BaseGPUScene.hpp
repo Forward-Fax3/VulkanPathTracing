@@ -23,6 +23,7 @@ namespace OWC
         [[nodiscard]] virtual const std::shared_ptr<Graphics::GeneralBuffer>& GetDeviceMegaBuffer() const = 0;
         [[nodiscard]] virtual uSize GetDeviceDrawDataBufferPtr() const = 0;
         [[nodiscard]] virtual uSize GetDeviceVertexPositionsBufferPtr() const = 0;
+        [[nodiscard]] virtual uSize GetDeviceVertexDataBufferPtr() const = 0;
         [[nodiscard]] virtual uSize GetDeviceGeometryBufferPtr() const = 0;
         [[nodiscard]] virtual uSize GetDeviceMaterialBufferPtr() const = 0;
         [[nodiscard]] virtual uSize GetDeviceLightBufferPtr() const = 0;

@@ -1,1 +1,2 @@
 khronos_validation.printf_buffer_size = 10000000
+khronos_validation.check_shaders = false
