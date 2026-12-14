@@ -29,10 +29,10 @@ find_library(Polly_LIBRARY NAMES LLVMPolly.so PATHS /usr/lib ${LLVM_LIB_PATHS} N
 if (Polly_LIBRARY AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     set(Polly_FLAGS
             -fplugin=${Polly_LIBRARY}
-            "SHELL:-mllvm -polly"
-            "SHELL:-mllvm -polly-vectorizer=stripmine"
-            "SHELL:-mllvm -polly-position=before-vectorizer"
-            "SHELL:-mllvm -polly-parallel"
+            -mllvm=-polly
+            -mllvm=-polly-vectorizer=stripmine
+            -mllvm=-polly-position=before-vectorizer
+            -mllvm=-polly-parallel
     )
     set(Polly_LINK_FLAGS -lgomp)
     message(STATUS "Polly found: ${Polly_LIBRARY}")
