@@ -228,7 +228,7 @@ GBufferOut ShadeGBuffer(VSOut input, bool isFrontFace, uint2 pixel, bool alphaTe
     const float viewZPrev = mul(float4(input.worldPos, 1.0f), PerFrameData.preWorldToView).z;
     float3 motion;
     motion.xy = ProjectToRasterPixel(PerFrameData.preWorldToClip, input.worldPos) - ProjectToRasterPixel(PerFrameData.worldToClip, input.worldPos);
-    motion.z  = viewZPrev - viewZ;
+    motion.z  = abs(viewZPrev) - abs(viewZ);
 
     GBufferOut o;
     o.viewZ           = viewZ;
