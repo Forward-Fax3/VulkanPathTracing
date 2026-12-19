@@ -206,8 +206,6 @@ namespace OWC::Graphics
 		WriteCommandBuffers();
 		CreateVulkanMemoryAllocator();
 
-		SwapPresentImage();
-
 #ifndef DIST 
 		// flush any logged messages during initialization
 		debugMessageFunc(
@@ -219,9 +217,8 @@ namespace OWC::Graphics
 #endif
 	}
 
-	VulkanContext::~VulkanContext()
+	static void CleanUpCompletedFrames()
 	{
-		WaitForIdle();
 		auto& finishingFuncs = VulkanCore::GetEndOfFrameCleanUp();
 		for (auto& frame : finishingFuncs)
 		{
@@ -230,6 +227,12 @@ namespace OWC::Graphics
 			frame.clear();
 		}
 		finishingFuncs.clear();
+	}
+
+	VulkanContext::~VulkanContext()
+	{
+		WaitForIdle();
+		CleanUpCompletedFrames();
 		m_EndOfFrameFences.clear();
 
 		VulkanCore::DestroySemaphores();
@@ -252,7 +255,7 @@ namespace OWC::Graphics
 
 	void VulkanContext::FinishRender()
 	{
-		auto& vkCore = VulkanCore::GetInstance();
+		const auto& vkCore = VulkanCore::GetConstInstance();
 		const auto& device = vkCore.GetDevice();
 
 		if (!m_IsMinimized)
@@ -269,103 +272,71 @@ namespace OWC::Graphics
 			if (const auto submitResult = vkCore.GetGraphicsQueue().submit(submitInfo, *m_EndOfFrameFences[vkCore.GetCurrentFrameIndex()]); !submitResult)
 				Log<LogLevel::Critical>("Failed to submit command buffer. Error: {}", vk::to_string(submitResult.error()));
 
-			if (auto indices = static_cast<u32>(vkCore.GetCurrentFrameIndex()); VulkanCore::GetConstInstance().GetPresentQueue().presentKHR(
-				vk::PresentInfoKHR()
+			const auto imageIndex = static_cast<u32>(vkCore.GetCurrentFrameIndex());
+			const auto presentInfo = vk::PresentInfoKHR()
 				.setSwapchains(*vkCore.GetSwapchain())
-				.setSwapchainCount(1)
-				.setImageIndices(indices)
-				.setWaitSemaphores(semaphores)
-			) != vk::Result::eSuccess)
+				.setImageIndices(imageIndex)
+				.setWaitSemaphores(semaphores);
+
+			if (const auto result = vkCore.GetPresentQueue().presentKHR(&presentInfo);
+				result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR)
 				m_SwapChainNeedsRecreation = true;
+			else if (result != vk::Result::eSuccess)
+				Log<LogLevel::Critical>("Failed to present swapchain image: {}", vk::to_string(result));
 		}
 	}
 
-	void VulkanContext::SwapPresentImage()
+	bool VulkanContext::SwapPresentImage()
 	{
-		if (m_IsMinimized) return;
-
-		auto& vkCore = VulkanCore::GetInstance();
-
 		if (m_SwapChainNeedsRecreation)
-		{
-			RecreateVulkanSwapchain();
-			RewriteCommandBuffers();
-			m_SwapChainNeedsRecreation = false;
-		}
+			return false;
 
-		std::vector<vk::raii::Semaphore> semaphores{};
-		semaphores.reserve(2);
-
-		auto currentFrameImageAcquired = vkCore.GetDevice().createSemaphore(vk::SemaphoreCreateInfo());
-		if (!currentFrameImageAcquired)
-			Log<LogLevel::Critical>("Failed to create semaphore for acquiring next image from swapchain: {}", vk::to_string(currentFrameImageAcquired.error()));
-
-		auto result = vkCore.GetDevice().acquireNextImage2KHR(vk::AcquireNextImageInfoKHR()
+		const auto& vkCore = VulkanCore::GetConstInstance();
+		auto imageAcquired = vkCore.GetSingleSemaphore();
+		const auto acquireInfo = vk::AcquireNextImageInfoKHR()
 			.setSwapchain(vkCore.GetSwapchain())
-			.setSemaphore(currentFrameImageAcquired.value())
-//			.setTimeout(16'666)
+			.setSemaphore(*imageAcquired)
 			.setTimeout(std::numeric_limits<u64>::max())
-			.setDeviceMask(1)
-		);
-		semaphores.emplace_back(std::move(currentFrameImageAcquired.value()));
-		uSize semaphoreIndex = 0;
+			.setDeviceMask(1);
 
-		if (result.result == vk::Result::eErrorOutOfDateKHR)
-		{
-			RecreateVulkanSwapchain();
-			RewriteCommandBuffers();
-			currentFrameImageAcquired = vkCore.GetDevice().createSemaphore(vk::SemaphoreCreateInfo());
-			if (!currentFrameImageAcquired)
-				Log<LogLevel::Critical>("Failed to create semaphore for acquiring next image from swapchain: {}", vk::to_string(currentFrameImageAcquired.error()));
-
-			result = vkCore.GetDevice().acquireNextImage2KHR(vk::AcquireNextImageInfoKHR()
-				.setSwapchain(vkCore.GetSwapchain())
-				.setSemaphore(currentFrameImageAcquired.value())
-//				.setTimeout(16'666)
-				.setTimeout(std::numeric_limits<u64>::max())
-				.setDeviceMask(1)
-			);
-
-			if (result.result != vk::Result::eErrorOutOfDateKHR)
-			{
-				semaphores.emplace_back(std::move(currentFrameImageAcquired.value()));
-				semaphoreIndex = 1;
-			}
-		}
-
-		if (result.result == vk::Result::eSuboptimalKHR)
+		const auto [result, frameIndex] = vkCore.GetDevice().acquireNextImage2KHR(acquireInfo);
+		if (result == vk::Result::eErrorOutOfDateKHR)
+			return false;
+		if (result == vk::Result::eSuboptimalKHR)
 			m_SwapChainNeedsRecreation = true;
-		else if (result.result != vk::Result::eSuccess)
-			Log<LogLevel::Critical>("Failed to acquire next image from swapchain: {}", vk::to_string(result.result));
+		else if (result != vk::Result::eSuccess)
+			Log<LogLevel::Critical>("Failed to acquire next image from swapchain: {}", vk::to_string(result));
 
 		// this should never happen since acquireNextImage2KHR should return an error if the index is out of bounds, but just in case
-		if (result.value >= vkCore.GetSwapchainImageViews().size())
-			Log<LogLevel::Critical>("Acquired image index {} is out of bounds for swapchain image views size {}", result.value, vkCore.GetSwapchainImageViews().size());
+		if (frameIndex >= vkCore.GetSwapchainImageViews().size())
+			Log<LogLevel::Critical>("Acquired image index {} is out of bounds for swapchain image views size {}", frameIndex, vkCore.GetSwapchainImageViews().size());
 
 		VulkanCore::SetPreviousFrameIndex(vkCore.GetCurrentFrameIndex());
-		VulkanCore::SetCurrentFrameIndex(result.value);
+		VulkanCore::SetCurrentFrameIndex(frameIndex);
 
-		if (const auto fenceResult = vkCore.GetDevice().waitForFences(*m_EndOfFrameFences[vkCore.GetCurrentFrameIndex()], vk::True, std::numeric_limits<u32>::max()); fenceResult != vk::Result::eSuccess)
+		if (const auto fenceResult = vkCore.GetDevice().waitForFences(*m_EndOfFrameFences[frameIndex], vk::True, std::numeric_limits<u64>::max());
+			fenceResult != vk::Result::eSuccess)
 			Log<LogLevel::Critical>("Failed to wait for render finished fence. Error: {}", vk::to_string(fenceResult));
 
-		auto& endOfFrameFuncs = VulkanCore::GetEndOfFrameCleanUp()[vkCore.GetCurrentFrameIndex()];
+		auto& endOfFrameFuncs = VulkanCore::GetEndOfFrameCleanUp()[frameIndex];
 		for (auto& func : endOfFrameFuncs)
 			func();
 		endOfFrameFuncs.clear();
 
 		static constexpr std::array imageReadyName = { std::string_view{ "ImageReady" }, };
-		auto imageReady = VulkanCore::GetSemaphoresFromNames(imageReadyName)[0];
+		const auto imageReady = VulkanCore::GetSemaphoresFromNames(imageReadyName)[0];
 
-		vk::PipelineStageFlags waitDestinationStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput);
+		static constexpr vk::PipelineStageFlags waitDestinationStageMask{ vk::PipelineStageFlagBits::eColorAttachmentOutput };
 		const auto submitInfo = vk::SubmitInfo()
-			.setWaitSemaphores(*semaphores[semaphoreIndex])
+			.setWaitSemaphores(*imageAcquired)
 			.setSignalSemaphores(imageReady)
-			.setCommandBuffers(*m_BeginRenderCmdBuf[vkCore.GetCurrentFrameIndex()])
+			.setCommandBuffers(*m_BeginRenderCmdBuf[frameIndex])
 			.setWaitDstStageMask(waitDestinationStageMask);
 
-		if (const auto result2 = vkCore.GetGraphicsQueue().submit(submitInfo); !result2)
-			Log<LogLevel::Critical>("Failed to submit command buffer for acquiring next image from swapchain: {}", vk::to_string(result2.error()));
-		VulkanCore::AddVulkanEndOfFrameCleanUpFunction([temp = std::move(semaphores)](){});
+		if (const auto submitResult = vkCore.GetGraphicsQueue().submit(1, &submitInfo, nullptr); submitResult != vk::Result::eSuccess)
+			Log<LogLevel::Critical>("Failed to submit swapchain image {} after acquisition: {}", frameIndex, vk::to_string(submitResult));
+		VulkanCore::AddVulkanEndOfFrameCleanUpFunction([temp = std::move(imageAcquired)](){});
+		return true;
 	}
 
 	void VulkanContext::WaitForIdle()
@@ -974,6 +945,7 @@ namespace OWC::Graphics
 			Log<LogLevel::Critical>("Failed to create Vulkan swapchain: {}", vk::to_string(swapchain.error()));
 		VulkanCore::SetSwapchain(std::move(swapchain).value());
 
+		m_EndOfFrameFences.clear();
 		m_EndOfFrameFences.reserve(vkCore.GetSwapchainImages().size());
 		for (uSize i = 0; i < vkCore.GetSwapchainImages().size(); i++)
 		{
@@ -1094,7 +1066,7 @@ namespace OWC::Graphics
 			const auto& cmdBuf = m_BeginRenderCmdBuf[i];
 
 			std::array imageMemoryBarrier = { vk::ImageMemoryBarrier2()
-					.setSrcStageMask(vk::PipelineStageFlagBits2::eNone)
+					.setSrcStageMask(vk::PipelineStageFlagBits2::eColorAttachmentOutput)
 					.setDstStageMask(vk::PipelineStageFlagBits2::eColorAttachmentOutput)
 					.setSrcAccessMask(vk::AccessFlagBits2::eNone)
 					.setDstAccessMask(vk::AccessFlagBits2::eColorAttachmentWrite)
@@ -1196,23 +1168,21 @@ namespace OWC::Graphics
 		VulkanCore::SetVulkanMemoryAllocator(std::move(allocator).value());
 	}
 
-	void VulkanContext::RecreateVulkanSwapchain()
+	void VulkanContext::RecreateSwapchain()
 	{
+		if (m_IsMinimized)
+			return;
+
 		WaitForIdle();
+		CleanUpCompletedFrames();
+		m_BeginRenderCmdBuf.clear();
+		m_EndRenderCmdBuf.clear();
 		VulkanCore::DestroySemaphores();
 		VulkanCore::ClearSwapchainImagesAndViews();
 		CreateSwapchain();
 		VulkanCore::SetupSemaphores();
-	}
-
-	void VulkanContext::RewriteCommandBuffers()
-	{
-		WaitForIdle();
-
-		m_BeginRenderCmdBuf.clear();
-		m_EndRenderCmdBuf.clear();
-
 		WriteCommandBuffers();
+		m_SwapChainNeedsRecreation = false;
 	}
 
 	void VulkanContext::Minimize()
@@ -1228,7 +1198,6 @@ namespace OWC::Graphics
 			return;
 
 		m_IsMinimized = false;
-		CreateSwapchain();
-		RewriteCommandBuffers();
+		RecreateSwapchain();
 	}
 }

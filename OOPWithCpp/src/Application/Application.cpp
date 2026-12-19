@@ -57,6 +57,18 @@ namespace OWC
 	{
 		while (m_RunFlags.test(0)) // While application is running
 		{
+			m_Window->Update();
+			if (!m_RunFlags.test(0) || m_Window->IsWindowMinimized())
+				continue;
+
+			if (!m_Window->GetGraphicsContext().SwapPresentImage())
+			{
+				// Static display passes record swapchain image views. Rebuild them with the swapchain.
+				WindowResize resize(m_Window->GetWidth(), m_Window->GetHeight());
+				OnEvent(resize);
+				continue;
+			}
+
 			const auto now = std::chrono::high_resolution_clock::now();
 			m_DeltaTime = std::chrono::duration<f32, std::milli>(now - m_LastTime).count();
 			m_LastTime = now;
@@ -72,7 +84,6 @@ namespace OWC
 
 			Graphics::Renderer::FinishRender();
 			m_IsFirstFrame = false;
-			m_Window->Update();
 		}
 		Graphics::Renderer::WaitForGPUIdle();
 	}
@@ -97,7 +108,10 @@ namespace OWC
 			});
 
 		dispatcher.Dispatch<WindowRestore>([](const WindowRestore&) {
+			if (!s_Instance->m_Window->IsWindowMinimized())
+				return true;
 			s_Instance->m_Window->Restore();
+			s_Instance->m_LastTime = std::chrono::high_resolution_clock::now();
 			return false;
 			});
 
@@ -147,4 +161,4 @@ namespace OWC
 
 		m_LayerStack->OnEvent(event);
 	}
-} // namespace OWC	
+} // namespace OWC
