@@ -5,6 +5,33 @@ This project is a continued evolution of my previous [OOPWithCpp](https://github
 This is a C++ sandbox/learning project focused on OOP-style architecture with a Vulkan renderer and an SDL3 + Dear ImGui application layer. It uses a GPU path tracer as the main rendering backend.
 The project uses CMake to generate Ninja build files with multiple SIMD builds (SSE4.2, AVX2, AVX512). All SIMD builds must be built as the StartProj will link against them based on CPU detection at runtime.
 
+## Images
+### Main Branch (Accumulation)
+<p align="center">
+  <a href="ReadMeImages/Sponza1-20000spp-full.webp"><img src="ReadMeImages/Sponza1-20000spp-w1920.webp" alt="Sponza accumulation render 1, 20000 spp"></a>
+  <br>
+  <sub>Sponza accumulation image 1, 20,000 samples per pixel. Click for full resolution.</sub>
+</p>
+<p align="center">
+  <a href="ReadMeImages/Sponza2-20000spp-full.webp"><img src="ReadMeImages/Sponza2-20000spp-w1920.webp" alt="Sponza accumulation render 2, 20000 spp"></a>
+  <br>
+  <sub>Sponza accumulation image 2, 20,000 samples per pixel. Click for full resolution.</sub>
+</p>
+
+### RTXDI Branch
+The images below were rendered on the RTXDI branch (as of 2026-12-17), which builds on the NRD branch. ReSTIR has not been added yet, so they show NRD denoising only.
+<p align="center">
+  <a href="ReadMeImages/Sponza1-NRD-full.webp"><img src="ReadMeImages/Sponza1-NRD-w1920.webp" alt="Sponza NRD render 1"></a>
+  <br>
+  <sub>Sponza NRD image 1, NRD denoising. Click for full resolution.</sub>
+</p>
+<p align="center">
+  <a href="ReadMeImages/Sponza2-NRD-full.webp"><img src="ReadMeImages/Sponza2-NRD-w1920.webp" alt="Sponza NRD render 2"></a>
+  <br>
+  <sub>Sponza NRD image 2, NRD denoising. Click for full resolution.</sub>
+</p>
+
+
 ## Features
 - Vulkan rendering backend (uses `VULKAN_SDK`)
 - SDL3 windowing/input (`OOPWithCpp/3rdParty/Projects/git/SDL`)

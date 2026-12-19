@@ -28,6 +28,7 @@ namespace OWC
 		if (m_Window == nullptr)
 			Log<LogLevel::Critical>("unable to open window: {}", SDL_GetError());
 
+		SDL_SetWindowMinimumSize(m_Window.get(), 210, 144);
 		SDL_SyncWindow(m_Window.get());
 		SetPixelSize();
 
@@ -45,8 +46,9 @@ namespace OWC
 
 	void Window::Update() const
 	{
+		if (m_IsMinimized)
+			SDL_WaitEvent(nullptr);
 		PollEvents();
-		m_GraphicsContext->SwapPresentImage();
 
 #ifndef DIST
 		m_GraphicsContext->FlushValidationMessages();
@@ -55,17 +57,9 @@ namespace OWC
 
 	void Window::Resize(u32 width, u32 height)
 	{
-		if (m_Window)
-		{
-			width = glm::max(width, 210u);
-			height = glm::max(height, 144u);
-			SDL_SetWindowSize(m_Window.get(), static_cast<int>(width), static_cast<int>(height));
-			m_Properties.Width = width;
-			m_Properties.Height = height;
-			SDL_SyncWindow(m_Window.get());
-			SetPixelSize();
-		}
-		// always return false so that layers can handle the resize event if needed
+		m_Properties.Width = width;
+		m_Properties.Height = height;
+		SetPixelSize();
 		m_GraphicsContext->Resize();
 	}
 
@@ -78,6 +72,7 @@ namespace OWC
 	void Window::Restore()
 	{
 		m_IsMinimized = false;
+		SetPixelSize();
 		m_GraphicsContext->Restore();
 	}
 

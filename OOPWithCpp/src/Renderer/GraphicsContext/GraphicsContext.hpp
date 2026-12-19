@@ -34,7 +34,8 @@ namespace OWC::Graphics
 		GraphicsContext& operator=(GraphicsContext&&) = delete;
 
 		virtual void FinishRender() = 0;
-		virtual void SwapPresentImage() = 0;
+		// A false result requires a resize before any render passes can be submitted.
+		[[nodiscard]] virtual bool SwapPresentImage() = 0;
 
 		virtual void WaitForIdle() = 0;
 #ifndef DIST

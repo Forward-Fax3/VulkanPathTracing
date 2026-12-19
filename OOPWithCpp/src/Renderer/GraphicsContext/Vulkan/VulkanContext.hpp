@@ -40,7 +40,7 @@ namespace OWC::Graphics
 		VulkanContext& operator=(VulkanContext&&) = delete;
 
 		void FinishRender() override;
-		void SwapPresentImage() override;
+		[[nodiscard]] bool SwapPresentImage() override;
 		void WaitForIdle() override;
 #ifndef DIST
 		void FlushValidationMessages() override;
@@ -48,8 +48,8 @@ namespace OWC::Graphics
 
 		void Minimize() override;
 		void Restore() override;
-		void Resize() override { RecreateVulkanSwapchain(); RewriteCommandBuffers(); }
-		void RecreateSwapchain() override { RecreateVulkanSwapchain(); RewriteCommandBuffers(); }
+		void Resize() override { RecreateSwapchain(); }
+		void RecreateSwapchain() override;
 
 	private:
 		static void StartInstance();
@@ -67,9 +67,6 @@ namespace OWC::Graphics
 		void CreateCommandPools() const;
 		void WriteCommandBuffers();
 		static void CreateVulkanMemoryAllocator();
-
-		void RecreateVulkanSwapchain();
-		void RewriteCommandBuffers();
 
 	private:
 		QueueFamilyIndices m_QueueFamilyIndices{};
