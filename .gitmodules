@@ -20,3 +20,6 @@
 [submodule "OOPWithCpp/3rdParty/Projects/git/NRD"]
 	path = OOPWithCpp/3rdParty/Projects/git/NRD
 	url = https://github.com/NVIDIA-RTX/NRD.git
+[submodule "OOPWithCpp/3rdParty/Projects/git/OpenImageIO"]
+	path = OOPWithCpp/3rdParty/Projects/git/OpenImageIO
+	url = https://github.com/AcademySoftwareFoundation/OpenImageIO.git

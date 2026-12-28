@@ -181,6 +181,7 @@ endif()
 
 include(OOPWithCpp/3rdParty/Projects/git/CmakeFiles/ImGui.cmake)
 include(OOPWithCpp/3rdParty/Projects/git/CmakeFiles/SDL.cmake)
+include(OOPWithCpp/3rdParty/Projects/git/CmakeFiles/OpenImageIO.cmake)
 include(OOPWithCpp/3rdParty/Projects/git/CmakeFiles/Assimp.cmake)
 include(OOPWithCpp/3rdParty/Projects/git/CmakeFiles/NRD.cmake)
 include(OOPWithCpp/3rdParty/Projects/Src/TinyGLTF/TinyGLTF.cmake)

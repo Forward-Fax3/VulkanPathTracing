@@ -66,6 +66,7 @@ foreach (TargetArch SSE4_2 AVX2 AVX512)
     )
     target_link_libraries(GraphicsProgrammingWithCpp${TargetArch} PUBLIC
             SDL3_${TargetArch}
+            OpenImageIO_${TargetArch}
             ImGui_${TargetArch}
             Assimp_${TargetArch}
             NRD_${TargetArch}
