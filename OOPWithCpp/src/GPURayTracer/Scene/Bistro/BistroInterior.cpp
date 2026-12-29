@@ -7,5 +7,5 @@
 namespace OWC
 {
     BistroInterior::BistroInterior()
-        : m_WarehouseLoader("./../../../../../Models/Bistro/BistroInterior_Wine.fbx", "BistroInterior") {}
+        : m_WarehouseLoader("./../../../../../Assets/Bistro/BistroInterior_Wine.fbx", "BistroInterior") {}
 } // OWC

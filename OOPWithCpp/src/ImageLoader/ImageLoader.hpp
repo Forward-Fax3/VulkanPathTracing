@@ -4,6 +4,8 @@
 #include <vector>
 #include <span>
 
+#include <OpenImageIO/imageio.h>
+
 #include <glm/glm.hpp>
 
 
@@ -15,8 +17,8 @@ namespace OWC
 	public:
 		ImageLoader() = default;
 		explicit ImageLoader(std::nullptr_t) {}
-		explicit ImageLoader(std::string_view path);
-		explicit ImageLoader(std::span<std::byte> data);
+		explicit ImageLoader(std::string path);
+		explicit ImageLoader(std::span<const std::byte> data);
 		virtual ~ImageLoader() = default;
 
 		ImageLoader& operator=(std::nullptr_t) { m_ImageData.clear(); m_Width = 0; m_Height = 0; return *this; }
@@ -33,12 +35,25 @@ namespace OWC
 		[[nodiscard]] uSize GetWidth() const { return m_Width; }
 		[[nodiscard]] uSize GetHeight() const { return m_Height; }
 
+		// static loaders for loading straight into a given memory buffer
+		static Vec2u32 LoadIntoBuffer(std::string path, std::span<std::byte> buffer, i32 startChannel = 0, i32 endChannel = -1, i32 strideSizeInBytes = -1);
+		static Vec2u32 LoadIntoBuffer(std::span<const std::byte> data, std::span<std::byte> buffer, i32 startChannel = 0, i32 endChannel = -1, i32 strideSizeInBytes = -1);
+
 	private:
-		std::vector<glm::vec<elementSize, Type, Qualifier>> m_ImageData;
+		static OIIO::ImageInput::unique_ptr OpenImage(const std::string& path);
+		static Vec2u32 ReadIntoBuffer(OIIO::ImageInput& image, std::span<std::byte> buffer, i32 startChannel, i32 endChannel, i32 strideSizeInBytes);
+
+		[[nodiscard]] static consteval OIIO::TypeDesc GetOIIOTypeDesc()
+		{
+			return OIIO::TypeDescFromC_v<Type>;
+		}
+
+	private:
+		using GLMVector = glm::vec<elementSize, Type, Qualifier>;
+		std::vector<GLMVector> m_ImageData;
 		uSize m_Width = 0;
 		uSize m_Height = 0;
 	};
 }
 
 #include "ImageLoader.inl"
- 

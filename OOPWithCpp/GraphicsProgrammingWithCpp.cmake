@@ -23,7 +23,6 @@ set(GraphicsProgrammingWithCppIncludeDirs
         ${CMAKE_CURRENT_SOURCE_DIR}/OOPWithCpp/3rdParty/Projects/git/ImGui
         ${CMAKE_CURRENT_SOURCE_DIR}/OOPWithCpp/3rdParty/Projects/Src/TinyGLTF
         ${CMAKE_CURRENT_SOURCE_DIR}/OOPWithCpp/3rdParty/HeaderOnly/git/GLM
-        ${CMAKE_CURRENT_SOURCE_DIR}/OOPWithCpp/3rdParty/HeaderOnly/git/stbImage
         ${CMAKE_CURRENT_SOURCE_DIR}/OOPWithCpp/3rdParty/HeaderOnly/git/VMAhpp/VulkanMemoryAllocator/include
         ${CMAKE_CURRENT_SOURCE_DIR}/OOPWithCpp/3rdParty/HeaderOnly/git/VMAhpp/include
         ${Vulkan_INCLUDE_DIRS}
@@ -68,6 +67,7 @@ foreach (TargetArch SSE4_2 AVX2 AVX512)
     )
     target_link_libraries(GraphicsProgrammingWithCpp${TargetArch} PUBLIC
             SDL3_${TargetArch}
+            OpenImageIO_${TargetArch}
             ImGui_${TargetArch}
             Assimp_${TargetArch}
             NRD_${TargetArch}

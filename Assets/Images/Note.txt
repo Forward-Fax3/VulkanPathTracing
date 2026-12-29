@@ -1,0 +1,7 @@
+earthmap.webp gotten from
+https://www.solarsystemscope.com/textures/
+under license
+CC Attribution 4.0
+https://creativecommons.org/licenses/by/4.0/
+
+imagehas been converted to webp and resolution scaled down to 2048x1024 with adjustments to the gamma to stop the image from blowing-out the image

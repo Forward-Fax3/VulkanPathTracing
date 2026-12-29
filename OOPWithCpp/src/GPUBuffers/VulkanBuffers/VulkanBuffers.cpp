@@ -1714,1166 +1714,281 @@ namespace OWC::Graphics
 			Log<LogLevel::Error>("Failed to wait for final fence in VulkanColourTextureArray constructor");
 	}
 
-	VulkanColourTextureArray::VulkanColourTextureArray(const tg3_model& model, const std::vector<u32>& indexing, std::string_view pathToGltf)
+	namespace
 	{
-		const auto& vkCore = VulkanCore::GetInstance();
-		const auto& device = vkCore.GetDevice();
-		const auto& allocator = vkCore.GetVulkanMemoryAllocator();
-
-		auto imageCreateInfo = vk::ImageCreateInfo()
-			.setImageType(vk::ImageType::e2D)
-			.setFormat(vk::Format::eR8G8B8A8Srgb)
-			.setMipLevels(1)
-			.setArrayLayers(indexing.size())
-			.setSamples(vk::SampleCountFlagBits::e1)
-			.setTiling(vk::ImageTiling::eOptimal)
-			.setUsage(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst)
-			.setSharingMode(vk::SharingMode::eExclusive)
-			.setInitialLayout(vk::ImageLayout::eUndefined);
-
-		auto scratchBufferInfo = vk::BufferCreateInfo()
-			.setSize(1)
-			.setUsage(vk::BufferUsageFlagBits::eTransferSrc)
-			.setSharingMode(vk::SharingMode::eExclusive);
-
+		template <uSize numberOfChannels, i32 startChannel = 0>
+		void LoadTextureArray(const tg3_model& model, const std::span<const u32> indexing, const std::string_view pathToGltf, vma::raii::Image& textureImages, vk::raii::ImageView& textureImageView, std::string_view textureType, vk::Format format, vk::ComponentMapping components = {})
 		{
-			ImageLoader<u8, 4, glm::packed_highp> imageLoader;
-			if (model.images->buffer_view != -1)
+			const auto& vkCore = VulkanCore::GetInstance();
+			const auto& device = vkCore.GetDevice();
+			const auto& allocator = vkCore.GetVulkanMemoryAllocator();
+
+			auto imageCreateInfo = vk::ImageCreateInfo()
+				.setImageType(vk::ImageType::e2D)
+				.setFormat(format)
+				.setMipLevels(1)
+				.setArrayLayers(indexing.size())
+				.setSamples(vk::SampleCountFlagBits::e1)
+				.setTiling(vk::ImageTiling::eOptimal)
+				.setUsage(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst)
+				.setSharingMode(vk::SharingMode::eExclusive)
+				.setInitialLayout(vk::ImageLayout::eUndefined);
+
+			auto scratchBufferInfo = vk::BufferCreateInfo()
+				.setSize(1)
+				.setUsage(vk::BufferUsageFlagBits::eTransferSrc)
+				.setSharingMode(vk::SharingMode::eExclusive);
+
+			static constexpr uSize numberOfBuffers = 2;
+			using Loader = ImageLoader<u8, numberOfChannels, glm::packed_highp>;
+
+			uSize bufferSize = 0;
+
 			{
-				const tg3_buffer_view& bufferView = model.buffer_views[model.images->buffer_view];
-				imageLoader = ImageLoader<u8, 4, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
-			}
-			else
-			{
-				const std::string imagePath = std::string{ pathToGltf } + "/" + std::string(model.images->uri.data, model.images->uri.len);
-				imageLoader = ImageLoader<u8, 4, glm::packed_highp>(imagePath);
-			}
-
-			imageCreateInfo.setExtent(vk::Extent3D()
-				.setWidth(static_cast<u32>(imageLoader.GetWidth()))
-				.setHeight(static_cast<u32>(imageLoader.GetHeight()))
-				.setDepth(1));
-
-			scratchBufferInfo.setSize(imageLoader.GetWidth() * imageLoader.GetHeight() * sizeof(u8) * 4);
-
-			Log<LogLevel::Trace>("Loading {} colour textures at {}x{}. This might take some time please have some patience.", indexing.size(), imageLoader.GetWidth(), imageLoader.GetHeight());
-		}
-
-		constexpr auto allocInfo = vma::AllocationCreateInfo()
-			.setUsage(vma::MemoryUsage::eAutoPreferDevice)
-			.setFlags(vma::AllocationCreateFlagBits::eCanAlias);
-
-		auto imageResult = allocator.createImage(imageCreateInfo, allocInfo);
-		if (!imageResult)
-			Log<LogLevel::Critical>("Failed to create Vulkan colour texture array image: {}", vk::to_string(imageResult.error()));
-		m_TextureImages = std::move(imageResult).value();
-
-		constexpr auto scratchBufferCreateAllocInfo = vma::AllocationCreateInfo()
-			.setUsage(vma::MemoryUsage::eAutoPreferHost)
-			.setFlags(vma::AllocationCreateFlagBits::eHostAccessSequentialWrite | vma::AllocationCreateFlagBits::eMapped);
-
-		vma::AllocationInfo scratchBufferAllocInfo;
-		auto scratchBufferResult = allocator.createBuffer(scratchBufferInfo, scratchBufferCreateAllocInfo, vk::Optional(scratchBufferAllocInfo));
-		if (!scratchBufferResult)
-			Log<LogLevel::Critical>("Failed to create Vulkan colour texture array scratch buffer: {}", vk::to_string(scratchBufferResult.error()));
-		const vma::raii::Buffer& scratchBuffer = scratchBufferResult.value();
-
-		const auto imageViewCreateInfo = vk::ImageViewCreateInfo()
-				.setImage(*m_TextureImages)
-				.setViewType(vk::ImageViewType::e2DArray)
-				.setFormat(vk::Format::eR8G8B8A8Srgb)
-				.setSubresourceRange(vk::ImageSubresourceRange()
-					.setAspectMask(vk::ImageAspectFlagBits::eColor)
-					.setBaseMipLevel(0)
-					.setLevelCount(1)
-					.setBaseArrayLayer(0)
-					.setLayerCount(indexing.size()));
-
-		auto imageViewResult = device.createImageView(imageViewCreateInfo);
-		if (!imageViewResult)
-			Log<LogLevel::Critical>("Failed to create Vulkan colour texture array image view: {}", vk::to_string(imageViewResult.error()));
-		m_TextureImageView = std::move(imageViewResult).value();
-
-		ImageLoader<u8, 4, glm::packed_highp> imageLoaderPreLoad;
-		auto nextTextureIndex = indexing[0];
-		if (model.images[nextTextureIndex].buffer_view != -1)
-		{
-			const tg3_buffer_view& bufferView = model.buffer_views[model.images[nextTextureIndex].buffer_view];
-			imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
-		}
-		else
-		{
-			const std::string imagePath = std::string(pathToGltf) + "/" + std::string(model.images[nextTextureIndex].uri.data, model.images[nextTextureIndex].uri.len);
-			imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(imagePath);
-		}
-
-		const auto token = vkCore.GetTransferPoolToken();
-
-		for (u32 i = 0; i < indexing.size(); i++)
-		{
-			if ((i + 1) % 5 == 0 || i + 1 == indexing.size())
-				Log<LogLevel::Trace>("Loading texture {}/{}", i + 1, indexing.size());
-
-			ImageLoader<u8, 4, glm::packed_highp> imageLoader = std::move(imageLoaderPreLoad);
-
-			assert(imageCreateInfo.extent.width == imageLoader.GetWidth() && imageCreateInfo.extent.height == imageLoader.GetHeight() && "All images in the texture array must have the same dimensions");
-
-			std::memcpy(scratchBufferAllocInfo.pMappedData, imageLoader.GetImageData().data(), scratchBufferInfo.size);
-
-			auto cmd = vkCore.GetSingleTimeTransferCommandBuffer(token);
-			if (const auto cmdResult = cmd.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit)); !cmdResult)
-				Log<LogLevel::Critical>("Failed to begin Vulkan command buffer: {}", vk::to_string(cmdResult.error()));
-
-			// Only transition layout on first texture
-			if (i == 0)
-			{
-				const std::array imageMemoryBarrierBegin = {
-					vk::ImageMemoryBarrier2()
-						.setSrcStageMask(vk::PipelineStageFlagBits2::eTopOfPipe)
-						.setDstStageMask(vk::PipelineStageFlagBits2::eTransfer)
-						.setSrcAccessMask(vk::AccessFlagBits2::eNone)
-						.setDstAccessMask(vk::AccessFlagBits2::eTransferWrite)
-						.setOldLayout(vk::ImageLayout::eUndefined)
-						.setNewLayout(vk::ImageLayout::eTransferDstOptimal)
-						.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-						.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-						.setImage(*m_TextureImages)
-						.setSubresourceRange(vk::ImageSubresourceRange()
-							.setAspectMask(vk::ImageAspectFlagBits::eColor)
-							.setBaseMipLevel(0)
-							.setLevelCount(1)
-							.setBaseArrayLayer(0)
-							.setLayerCount(indexing.size()))
-				};
-
-				cmd.pipelineBarrier2(vk::DependencyInfo()
-					.setImageMemoryBarriers(imageMemoryBarrierBegin)
-				);
-			}
-
-			cmd.copyBufferToImage(
-				scratchBuffer,
-				*m_TextureImages,
-				vk::ImageLayout::eTransferDstOptimal,
-				vk::BufferImageCopy()
-					.setBufferOffset(0)
-					.setBufferRowLength(0)
-					.setBufferImageHeight(0)
-					.setImageSubresource(vk::ImageSubresourceLayers()
-						.setAspectMask(vk::ImageAspectFlagBits::eColor)
-						.setMipLevel(0)
-						.setBaseArrayLayer(i)
-						.setLayerCount(1))
-					.setImageOffset(vk::Offset3D{ 0, 0, 0 })
-					.setImageExtent(vk::Extent3D{
-						imageCreateInfo.extent.width,
-						imageCreateInfo.extent.height,
-						1
-					})
-			);
-
-			if (const auto cmdEndResult = cmd.end(); !cmdEndResult)
-				Log<LogLevel::Critical>("Failed to end Vulkan command buffer: {}", vk::to_string(cmdEndResult.error()));
-
-			const auto fence = device.createFence(vk::FenceCreateInfo());
-			if (!fence)
-				Log<LogLevel::Critical>("Failed to create fence for command buffer submission. Error: {}", vk::to_string(fence.error()));
-			const auto cmdSubmit = vk::CommandBufferSubmitInfo().setCommandBuffer(cmd);
-			const auto submitInfo = vk::SubmitInfo2().setCommandBufferInfos(cmdSubmit);
-			if (const auto submitResult = vkCore.SubmitTransferCommandBuffer(submitInfo, *fence.value()); !submitResult)
-				Log<LogLevel::Critical>("Failed to submit Vulkan command buffer: {}", vk::to_string(submitResult.error()));
-
-			if (i + 1 < indexing.size())
-			{
-				nextTextureIndex = indexing[i + 1];
-				if (model.images[nextTextureIndex].buffer_view != -1)
+				Loader imageLoader;
+				if (model.images[indexing.front()].buffer_view != -1)
 				{
-					const tg3_buffer_view& bufferView = model.buffer_views[model.images[nextTextureIndex].buffer_view];
-					imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
+					const tg3_buffer_view& bufferView = model.buffer_views[model.images[indexing.front()].buffer_view];
+					imageLoader = Loader(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
 				}
 				else
 				{
-					const std::string imagePath = std::string(pathToGltf) + "/" + std::string(model.images[nextTextureIndex].uri.data, model.images[nextTextureIndex].uri.len);
-					imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(imagePath);
+					const std::string imagePath = std::string{ pathToGltf } + "/" + std::string(model.images[indexing.front()].uri.data, model.images[indexing.front()].uri.len);
+					imageLoader = Loader(imagePath);
 				}
+
+				imageCreateInfo.setExtent(vk::Extent3D()
+					.setWidth(static_cast<u32>(imageLoader.GetWidth()))
+					.setHeight(static_cast<u32>(imageLoader.GetHeight()))
+					.setDepth(1));
+
+				bufferSize = imageLoader.GetWidth() * imageLoader.GetHeight() * sizeof(u8) * numberOfChannels;
+				scratchBufferInfo.setSize(bufferSize * numberOfBuffers);
+
+				Log<LogLevel::Trace>("Loading {} {} textures at {}x{}. This might take some time please have some patience.", indexing.size(), textureType, imageLoader.GetWidth(), imageLoader.GetHeight());
 			}
 
-			if (const auto waitForFenceResult = device.waitForFences(*fence.value(), vk::True, UINT64_MAX); waitForFenceResult != vk::Result::eSuccess)
-				Log<LogLevel::Error>("Failed to wait for fence in VulkanColourTextureArray constructor. Error: {}", vk::to_string(waitForFenceResult));
-		}
+			constexpr auto allocInfo = vma::AllocationCreateInfo()
+				.setUsage(vma::MemoryUsage::eAutoPreferDevice)
+				.setFlags(vma::AllocationCreateFlagBits::eCanAlias);
 
-		vkCore.ReturnTransferPoolToken(token);
+			auto imageResult = allocator.createImage(imageCreateInfo, allocInfo);
+			if (!imageResult)
+				Log<LogLevel::Critical>("Failed to create Vulkan {} texture array image: {}", textureType, vk::to_string(imageResult.error()));
+			textureImages = std::move(imageResult).value();
 
-		// Final barrier to transition to shader read only for ray tracing shader
-		auto cmdFinal = vkCore.GetSingleTimeGraphicsCommandBuffer();
-		if (const auto cmdFinalBeginResult = cmdFinal.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit)); !cmdFinalBeginResult)
-			Log<LogLevel::Critical>("Failed to begin Vulkan command buffer: {}", vk::to_string(cmdFinalBeginResult.error()));
+			constexpr auto scratchBufferCreateAllocInfo = vma::AllocationCreateInfo()
+				.setUsage(vma::MemoryUsage::eAutoPreferHost)
+				.setFlags(vma::AllocationCreateFlagBits::eHostAccessSequentialWrite | vma::AllocationCreateFlagBits::eMapped);
 
-		const std::array imageMemoryBarrierEnd = {
-			vk::ImageMemoryBarrier2()
-				.setSrcStageMask(vk::PipelineStageFlagBits2::eTransfer)
-				.setDstStageMask(vk::PipelineStageFlagBits2::eRayTracingShaderKHR)
-				.setSrcAccessMask(vk::AccessFlagBits2::eTransferWrite)
-				.setDstAccessMask(vk::AccessFlagBits2::eShaderRead)
-				.setOldLayout(vk::ImageLayout::eTransferDstOptimal)
-				.setNewLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
-				.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-				.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-				.setImage(*m_TextureImages)
-				.setSubresourceRange(vk::ImageSubresourceRange()
-					.setAspectMask(vk::ImageAspectFlagBits::eColor)
-					.setBaseMipLevel(0)
-					.setLevelCount(1)
-					.setBaseArrayLayer(0)
-					.setLayerCount(indexing.size()))
-		};
+			vma::AllocationInfo scratchBufferAllocInfo;
+			auto scratchBufferResult = allocator.createBuffer(scratchBufferInfo, scratchBufferCreateAllocInfo, vk::Optional(scratchBufferAllocInfo));
+			if (!scratchBufferResult)
+				Log<LogLevel::Critical>("Failed to create Vulkan {} texture array scratch buffer: {}", textureType, vk::to_string(scratchBufferResult.error()));
+			const auto& scratchBuffer = scratchBufferResult.value();
 
-		cmdFinal.pipelineBarrier2(vk::DependencyInfo()
-			.setImageMemoryBarriers(imageMemoryBarrierEnd)
-		);
+			if (scratchBufferAllocInfo.size < scratchBufferInfo.size)
+				Log<LogLevel::Critical>("Vulkan {} texture array scratch buffer size mismatch", textureType);
 
-		if (const auto cmdFinalEndResult = cmdFinal.end(); !cmdFinalEndResult)
-			Log<LogLevel::Critical>("Failed to end Vulkan command buffer: {}", vk::to_string(cmdFinalEndResult.error()));
+			std::span scratchBufferSpan { static_cast<std::byte*>(scratchBufferAllocInfo.pMappedData), scratchBufferInfo.size };
 
-		const auto finalFence = device.createFence(vk::FenceCreateInfo());
-		if (!finalFence)
-			Log<LogLevel::Critical>("Failed to create fence for final command buffer submission. Error: {}", vk::to_string(finalFence.error()));
-		const auto cmdFinalSubmit = vk::CommandBufferSubmitInfo().setCommandBuffer(cmdFinal);
-		const auto finalSubmitInfo = vk::SubmitInfo2().setCommandBufferInfos(cmdFinalSubmit);
-		if (const auto submitResult = vkCore.GetGraphicsQueue().submit2(finalSubmitInfo, *finalFence.value()); !submitResult)
-			Log<LogLevel::Critical>("Failed to submit final command buffer. Error: {}", vk::to_string(submitResult.error()));
-
-		if (const auto waitForFenceResult = device.waitForFences(*finalFence.value(), vk::True, UINT64_MAX); waitForFenceResult != vk::Result::eSuccess)
-			Log<LogLevel::Error>("Failed to wait for final fence in VulkanColourTextureArray constructor. Error: {}", vk::to_string(waitForFenceResult));
-	}
-
-	/*VulkanNormalTextureArray::VulkanNormalTextureArray(const tg3_model& model, const std::vector<u32>& indexing, std::string_view pathToGltf)
-	{
-		const auto& vkCore = VulkanCore::GetInstance();
-		const auto& device = vkCore.GetDevice();
-		const auto& allocator = vkCore.GetVulkanMemoryAllocator();
-
-		auto imageCreateInfo = vk::ImageCreateInfo()
-			.setImageType(vk::ImageType::e2D)
-			.setFormat(vk::Format::eR8G8Unorm)
-			.setMipLevels(1)
-			.setArrayLayers(indexing.size())
-			.setSamples(vk::SampleCountFlagBits::e1)
-			.setTiling(vk::ImageTiling::eOptimal)
-			.setUsage(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst)
-			.setSharingMode(vk::SharingMode::eExclusive)
-			.setInitialLayout(vk::ImageLayout::eUndefined);
-
-		auto scratchBufferInfo = vk::BufferCreateInfo()
-			.setSize(1)
-			.setUsage(vk::BufferUsageFlagBits::eTransferSrc)
-			.setSharingMode(vk::SharingMode::eExclusive);
-
-		{
-			ImageLoader<u8, 2, glm::packed_highp> imageLoader;
-			if (model.images->buffer_view != -1)
-			{
-				const tg3_buffer_view& bufferView = model.buffer_views[model.images->buffer_view];
-				imageLoader = ImageLoader<u8, 2, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
-			}
-			else
-			{
-				const std::string imagePath = std::string{ pathToGltf } + "/" + std::string(model.images->uri.data, model.images->uri.len);
-				imageLoader = ImageLoader<u8, 2, glm::packed_highp>(imagePath);
-			}
-
-			imageCreateInfo.setExtent(vk::Extent3D()
-				.setWidth(static_cast<u32>(imageLoader.GetWidth()))
-				.setHeight(static_cast<u32>(imageLoader.GetHeight()))
-				.setDepth(1));
-
-			scratchBufferInfo.setSize(imageLoader.GetWidth() * imageLoader.GetHeight() * sizeof(u8) * 2);
-
-			Log<LogLevel::Trace>("Loading {} normal textures  at {}x{}. This might take some time please have some patience.", indexing.size(), imageLoader.GetWidth(), imageLoader.GetHeight());
-		}
-
-		constexpr auto allocInfo = vma::AllocationCreateInfo()
-			.setUsage(vma::MemoryUsage::eAutoPreferDevice)
-			.setFlags(vma::AllocationCreateFlagBits::eCanAlias);
-
-		m_TextureImages = vma::raii::Image(allocator, imageCreateInfo, allocInfo);
-
-		constexpr auto scratchBufferCreateAllocInfo = vma::AllocationCreateInfo()
-			.setUsage(vma::MemoryUsage::eAutoPreferHost)
-			.setFlags(vma::AllocationCreateFlagBits::eHostAccessSequentialWrite | vma::AllocationCreateFlagBits::eMapped);
-
-		vma::AllocationInfo scratchBufferAllocInfo;
-		vma::raii::Buffer scratchBuffer(allocator, scratchBufferInfo, scratchBufferCreateAllocInfo, vk::Optional(scratchBufferAllocInfo));
-
-		const auto imageViewCreateInfo = vk::ImageViewCreateInfo()
-				.setImage(*m_TextureImages)
-				.setViewType(vk::ImageViewType::e2DArray)
-				.setFormat(vk::Format::eR8G8Unorm)
-				.setSubresourceRange(vk::ImageSubresourceRange()
-					.setAspectMask(vk::ImageAspectFlagBits::eColor)
-					.setBaseMipLevel(0)
-					.setLevelCount(1)
-					.setBaseArrayLayer(0)
-					.setLayerCount(indexing.size()));
-
-		m_TextureImageView = vk::raii::ImageView(device, imageViewCreateInfo);
-
-		ImageLoader<u8, 2, glm::packed_highp> imageLoaderPreLoad;
-		auto nextTextureIndex = indexing[0];
-		if (model.images[nextTextureIndex].buffer_view != -1)
-		{
-			const tg3_buffer_view& bufferView = model.buffer_views[model.images[nextTextureIndex].buffer_view];
-			imageLoaderPreLoad = ImageLoader<u8, 2, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
-		}
-		else
-		{
-			const std::string imagePath = std::string(pathToGltf) + "/" + std::string(model.images[nextTextureIndex].uri.data, model.images[nextTextureIndex].uri.len);
-			imageLoaderPreLoad = ImageLoader<u8, 2, glm::packed_highp>(imagePath);
-		}
-
-		const auto token = vkCore.GetTransferPoolToken();
-
-		for (u32 i = 0; i < indexing.size(); i++)
-		{
-			if ((i + 1) % 5 == 0 || i + 1 == indexing.size())
-				Log<LogLevel::Trace>("Loading texture {}/{}", i + 1, indexing.size());
-
-			ImageLoader<u8, 2, glm::packed_highp> imageLoader = std::move(imageLoaderPreLoad);
-
-			assert(imageCreateInfo.extent.width == imageLoader.GetWidth() && imageCreateInfo.extent.height == imageLoader.GetHeight() && "All images in the texture array must have the same dimensions");
-
-			std::memcpy(scratchBufferAllocInfo.pMappedData, imageLoader.GetImageData().data(), scratchBufferInfo.size);
-
-			auto cmd = vkCore.GetSingleTimeTransferCommandBuffer(token);
-			cmd.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
-
-			// Only transition layout on first texture
-			if (i == 0)
-			{
-				const std::array imageMemoryBarrierBegin = {
-					vk::ImageMemoryBarrier2()
-						.setSrcStageMask(vk::PipelineStageFlagBits2::eTopOfPipe)
-						.setDstStageMask(vk::PipelineStageFlagBits2::eTransfer)
-						.setSrcAccessMask(vk::AccessFlagBits2::eNone)
-						.setDstAccessMask(vk::AccessFlagBits2::eTransferWrite)
-						.setOldLayout(vk::ImageLayout::eUndefined)
-						.setNewLayout(vk::ImageLayout::eTransferDstOptimal)
-						.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-						.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-						.setImage(*m_TextureImages)
-						.setSubresourceRange(vk::ImageSubresourceRange()
-							.setAspectMask(vk::ImageAspectFlagBits::eColor)
-							.setBaseMipLevel(0)
-							.setLevelCount(1)
-							.setBaseArrayLayer(0)
-							.setLayerCount(indexing.size()))
-				};
-
-				cmd.pipelineBarrier2(vk::DependencyInfo()
-					.setImageMemoryBarriers(imageMemoryBarrierBegin)
-				);
-			}
-
-			cmd.copyBufferToImage(
-				scratchBuffer,
-				*m_TextureImages,
-				vk::ImageLayout::eTransferDstOptimal,
-				vk::BufferImageCopy()
-					.setBufferOffset(0)
-					.setBufferRowLength(0)
-					.setBufferImageHeight(0)
-					.setImageSubresource(vk::ImageSubresourceLayers()
+			const auto imageViewCreateInfo = vk::ImageViewCreateInfo()
+					.setImage(*textureImages)
+					.setViewType(vk::ImageViewType::e2DArray)
+					.setFormat(format)
+					.setComponents(components)
+					.setSubresourceRange(vk::ImageSubresourceRange()
 						.setAspectMask(vk::ImageAspectFlagBits::eColor)
-						.setMipLevel(0)
-						.setBaseArrayLayer(i)
-						.setLayerCount(1))
-					.setImageOffset(vk::Offset3D{ 0, 0, 0 })
-					.setImageExtent(vk::Extent3D{
-						imageCreateInfo.extent.width,
-						imageCreateInfo.extent.height,
-						1
-					})
-			);
+						.setBaseMipLevel(0)
+						.setLevelCount(1)
+						.setBaseArrayLayer(0)
+						.setLayerCount(indexing.size()));
 
-			cmd.end();
+			auto imageViewResult = device.createImageView(imageViewCreateInfo);
+			if (!imageViewResult)
+				Log<LogLevel::Critical>("Failed to create Vulkan {} texture array image view: {}", textureType, vk::to_string(imageViewResult.error()));
+			textureImageView = std::move(imageViewResult).value();
 
-			const auto fence = device.createFence(vk::FenceCreateInfo());
-			const auto cmdSubmit = vk::CommandBufferSubmitInfo().setCommandBuffer(cmd);
-			const auto submitInfo = vk::SubmitInfo2().setCommandBufferInfos(cmdSubmit);
-			vkCore.SubmitTransferCommandBuffer(submitInfo, fence);
-
-			if (i + 1 < indexing.size())
+			const auto loadLayer = [&](uSize layer)
 			{
-				// preload the next image while moving the current one to the GPU
-				nextTextureIndex = indexing[i + 1];
-				if (model.images[nextTextureIndex].buffer_view != -1)
+				const auto& image = model.images[indexing[layer]];
+				auto destination = scratchBufferSpan.subspan(bufferSize * (layer % numberOfBuffers), bufferSize);
+				// RGB images leave the alpha byte untouched when decoded with an RGBA stride.
+				if constexpr (numberOfChannels == 4)
+					std::memset(destination.data(), 0, destination.size_bytes());
+
+				constexpr i32 endChannel = numberOfChannels == 4 ? -1 : startChannel + static_cast<i32>(numberOfChannels);
+				Vec2u32 dimensions;
+				if (image.buffer_view != -1)
 				{
-					const tg3_buffer_view& bufferView = model.buffer_views[model.images[nextTextureIndex].buffer_view];
-					imageLoaderPreLoad = ImageLoader<u8, 2, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
+					const auto& view = model.buffer_views[image.buffer_view];
+					const auto* data = std::bit_cast<const std::byte*>(model.buffers[view.buffer].data.data);
+					dimensions = Loader::LoadIntoBuffer(std::span(data + view.byte_offset, view.byte_length), destination, startChannel, endChannel);
 				}
 				else
 				{
-					const std::string imagePath = std::string(pathToGltf) + "/" + std::string(model.images[nextTextureIndex].uri.data, model.images[nextTextureIndex].uri.len);
-					imageLoaderPreLoad = ImageLoader<u8, 2, glm::packed_highp>(imagePath);
+					const auto path = std::string(pathToGltf) + "/" + std::string(image.uri.data, image.uri.len);
+					dimensions = Loader::LoadIntoBuffer(path, destination, startChannel, endChannel);
 				}
-			}
 
-			if (device.waitForFences(*fence, vk::True, UINT64_MAX) != vk::Result::eSuccess)
+				if (dimensions.x != imageCreateInfo.extent.width || dimensions.y != imageCreateInfo.extent.height)
+					Log<LogLevel::Critical>("Invalid dimensions for {} texture layer {} ({}x{})", textureType, layer, dimensions.x, dimensions.y);
+			};
+
+			loadLayer(0);
+
+			const auto token = vkCore.GetTransferPoolToken();
+
+			for (u32 i = 0; i < indexing.size(); i++)
 			{
-				Log<LogLevel::Error>("Failed to wait for fence in VulkanNormalTextureArray constructor");
-			}
-		}
+				if ((i + 1) % 5 == 0 || i + 1 == indexing.size())
+					Log<LogLevel::Trace>("Loading texture {}/{}", i + 1, indexing.size());
 
-		// Final barrier to transition to shader read only for ray tracing shader
-		auto cmdFinal = vkCore.GetSingleTimeGraphicsCommandBuffer();
-		cmdFinal.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+				auto cmd = vkCore.GetSingleTimeTransferCommandBuffer(token);
+				if (const auto beginResult = cmd.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit)); !beginResult)
+					Log<LogLevel::Critical>("Failed to begin Vulkan command buffer: {}", vk::to_string(beginResult.error()));
 
-		const std::array imageMemoryBarrierEnd = {
-			vk::ImageMemoryBarrier2()
-				.setSrcStageMask(vk::PipelineStageFlagBits2::eTransfer)
-				.setDstStageMask(vk::PipelineStageFlagBits2::eRayTracingShaderKHR)
-				.setSrcAccessMask(vk::AccessFlagBits2::eTransferWrite)
-				.setDstAccessMask(vk::AccessFlagBits2::eShaderRead)
-				.setOldLayout(vk::ImageLayout::eTransferDstOptimal)
-				.setNewLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
-				.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-				.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-				.setImage(*m_TextureImages)
-				.setSubresourceRange(vk::ImageSubresourceRange()
-					.setAspectMask(vk::ImageAspectFlagBits::eColor)
-					.setBaseMipLevel(0)
-					.setLevelCount(1)
-					.setBaseArrayLayer(0)
-					.setLayerCount(indexing.size()))
-		};
+				// Only transition layout on first texture
+				if (i == 0)
+				{
+					const std::array imageMemoryBarrierBegin = {
+						vk::ImageMemoryBarrier2()
+							.setSrcStageMask(vk::PipelineStageFlagBits2::eTopOfPipe)
+							.setDstStageMask(vk::PipelineStageFlagBits2::eTransfer)
+							.setSrcAccessMask(vk::AccessFlagBits2::eNone)
+							.setDstAccessMask(vk::AccessFlagBits2::eTransferWrite)
+							.setOldLayout(vk::ImageLayout::eUndefined)
+							.setNewLayout(vk::ImageLayout::eTransferDstOptimal)
+							.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+							.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+							.setImage(*textureImages)
+							.setSubresourceRange(vk::ImageSubresourceRange()
+								.setAspectMask(vk::ImageAspectFlagBits::eColor)
+								.setBaseMipLevel(0)
+								.setLevelCount(1)
+								.setBaseArrayLayer(0)
+								.setLayerCount(indexing.size()))
+					};
 
-		cmdFinal.pipelineBarrier2(vk::DependencyInfo()
-			.setImageMemoryBarriers(imageMemoryBarrierEnd)
-		);
+					cmd.pipelineBarrier2(vk::DependencyInfo()
+						.setImageMemoryBarriers(imageMemoryBarrierBegin)
+					);
+				}
 
-		cmdFinal.end();
-
-		const auto finalFence = device.createFence(vk::FenceCreateInfo());
-		const auto cmdFinalSubmit = vk::CommandBufferSubmitInfo().setCommandBuffer(cmdFinal);
-		const auto finalSubmitInfo = vk::SubmitInfo2().setCommandBufferInfos(cmdFinalSubmit);
-		vkCore.GetGraphicsQueue().submit2(finalSubmitInfo, finalFence);
-
-		if (device.waitForFences(*finalFence, vk::True, UINT64_MAX) != vk::Result::eSuccess)
-		{
-			Log<LogLevel::Error>("Failed to wait for final fence in VulkanNormalTextureArray constructor");
-
-		}
-	}*/
-
-	VulkanNormalTextureArray::VulkanNormalTextureArray(const tg3_model& model, const std::vector<u32>& indexing, std::string_view pathToGltf)
-	{
-		const auto& vkCore = VulkanCore::GetInstance();
-		const auto& device = vkCore.GetDevice();
-		const auto& allocator = vkCore.GetVulkanMemoryAllocator();
-
-		auto imageCreateInfo = vk::ImageCreateInfo()
-			.setImageType(vk::ImageType::e2D)
-			.setFormat(vk::Format::eR8G8B8A8Unorm)
-			.setMipLevels(1)
-			.setArrayLayers(indexing.size())
-			.setSamples(vk::SampleCountFlagBits::e1)
-			.setTiling(vk::ImageTiling::eOptimal)
-			.setUsage(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst)
-			.setSharingMode(vk::SharingMode::eExclusive)
-			.setInitialLayout(vk::ImageLayout::eUndefined);
-
-		auto scratchBufferInfo = vk::BufferCreateInfo()
-			.setSize(1)
-			.setUsage(vk::BufferUsageFlagBits::eTransferSrc)
-			.setSharingMode(vk::SharingMode::eExclusive);
-
-		{
-			ImageLoader<u8, 4, glm::packed_highp> imageLoader;
-			if (model.images->buffer_view != -1)
-			{
-				const tg3_buffer_view& bufferView = model.buffer_views[model.images->buffer_view];
-				imageLoader = ImageLoader<u8, 4, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
-			}
-			else
-			{
-				const std::string imagePath = std::string{ pathToGltf } + "/" + std::string(model.images->uri.data, model.images->uri.len);
-				imageLoader = ImageLoader<u8, 4, glm::packed_highp>(imagePath);
-			}
-
-			imageCreateInfo.setExtent(vk::Extent3D()
-				.setWidth(static_cast<u32>(imageLoader.GetWidth()))
-				.setHeight(static_cast<u32>(imageLoader.GetHeight()))
-				.setDepth(1));
-
-			scratchBufferInfo.setSize(imageLoader.GetWidth() * imageLoader.GetHeight() * sizeof(u8) * 4);
-
-			Log<LogLevel::Trace>("Loading {} normal textures  at {}x{}. This might take some time please have some patience.", indexing.size(), imageLoader.GetWidth(), imageLoader.GetHeight());
-		}
-
-		constexpr auto allocInfo = vma::AllocationCreateInfo()
-			.setUsage(vma::MemoryUsage::eAutoPreferDevice)
-			.setFlags(vma::AllocationCreateFlagBits::eCanAlias);
-
-		auto imageResult = allocator.createImage(imageCreateInfo, allocInfo);
-		if (!imageResult)
-			Log<LogLevel::Critical>("Failed to create Vulkan normal texture array image: {}", vk::to_string(imageResult.error()));
-		m_TextureImages = std::move(imageResult).value();
-
-		constexpr auto scratchBufferCreateAllocInfo = vma::AllocationCreateInfo()
-			.setUsage(vma::MemoryUsage::eAutoPreferHost)
-			.setFlags(vma::AllocationCreateFlagBits::eHostAccessSequentialWrite | vma::AllocationCreateFlagBits::eMapped);
-
-		vma::AllocationInfo scratchBufferAllocInfo;
-		auto scratchBufferResult = allocator.createBuffer(scratchBufferInfo, scratchBufferCreateAllocInfo, vk::Optional(scratchBufferAllocInfo));
-		if (!scratchBufferResult)
-			Log<LogLevel::Critical>("Failed to create Vulkan normal texture array scratch buffer: {}", vk::to_string(scratchBufferResult.error()));
-		const auto& scratchBuffer = scratchBufferResult.value();
-
-		const auto imageViewCreateInfo = vk::ImageViewCreateInfo()
-				.setImage(*m_TextureImages)
-				.setViewType(vk::ImageViewType::e2DArray)
-				.setFormat(vk::Format::eR8G8B8A8Unorm)
-				.setSubresourceRange(vk::ImageSubresourceRange()
-					.setAspectMask(vk::ImageAspectFlagBits::eColor)
-					.setBaseMipLevel(0)
-					.setLevelCount(1)
-					.setBaseArrayLayer(0)
-					.setLayerCount(indexing.size()));
-
-		auto imageViewResult = device.createImageView(imageViewCreateInfo);
-		if (!imageViewResult)
-			Log<LogLevel::Critical>("Failed to create Vulkan normal texture array image view: {}", vk::to_string(imageViewResult.error()));
-		m_TextureImageView = std::move(imageViewResult).value();
-
-		ImageLoader<u8, 4, glm::packed_highp> imageLoaderPreLoad;
-		auto nextTextureIndex = indexing[0];
-		if (model.images[nextTextureIndex].buffer_view != -1)
-		{
-			const tg3_buffer_view& bufferView = model.buffer_views[model.images[nextTextureIndex].buffer_view];
-			imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
-		}
-		else
-		{
-			const std::string imagePath = std::string(pathToGltf) + "/" + std::string(model.images[nextTextureIndex].uri.data, model.images[nextTextureIndex].uri.len);
-			imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(imagePath);
-		}
-
-		const auto token = vkCore.GetTransferPoolToken();
-
-		for (u32 i = 0; i < indexing.size(); i++)
-		{
-			if ((i + 1) % 5 == 0 || i + 1 == indexing.size())
-				Log<LogLevel::Trace>("Loading texture {}/{}", i + 1, indexing.size());
-
-			ImageLoader<u8, 4, glm::packed_highp> imageLoader = std::move(imageLoaderPreLoad);
-
-			assert(imageCreateInfo.extent.width == imageLoader.GetWidth() && imageCreateInfo.extent.height == imageLoader.GetHeight() && "All images in the texture array must have the same dimensions");
-
-			std::memcpy(scratchBufferAllocInfo.pMappedData, imageLoader.GetImageData().data(), scratchBufferInfo.size);
-
-			auto cmd = vkCore.GetSingleTimeTransferCommandBuffer(token);
-			if (const auto cmdResult = cmd.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit)); !cmdResult)
-				Log<LogLevel::Critical>("Failed to begin Vulkan normal texture array command buffer: {}", vk::to_string(cmdResult.error()));
-
-			// Only transition layout on first texture
-			if (i == 0)
-			{
-				const std::array imageMemoryBarrierBegin = {
-					vk::ImageMemoryBarrier2()
-						.setSrcStageMask(vk::PipelineStageFlagBits2::eTopOfPipe)
-						.setDstStageMask(vk::PipelineStageFlagBits2::eTransfer)
-						.setSrcAccessMask(vk::AccessFlagBits2::eNone)
-						.setDstAccessMask(vk::AccessFlagBits2::eTransferWrite)
-						.setOldLayout(vk::ImageLayout::eUndefined)
-						.setNewLayout(vk::ImageLayout::eTransferDstOptimal)
-						.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-						.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-						.setImage(*m_TextureImages)
-						.setSubresourceRange(vk::ImageSubresourceRange()
+				cmd.copyBufferToImage(
+					scratchBuffer,
+					*textureImages,
+					vk::ImageLayout::eTransferDstOptimal,
+					vk::BufferImageCopy()
+						.setBufferOffset(bufferSize * (i % numberOfBuffers))
+						.setBufferRowLength(0)
+						.setBufferImageHeight(0)
+						.setImageSubresource(vk::ImageSubresourceLayers()
 							.setAspectMask(vk::ImageAspectFlagBits::eColor)
-							.setBaseMipLevel(0)
-							.setLevelCount(1)
-							.setBaseArrayLayer(0)
-							.setLayerCount(indexing.size()))
-				};
-
-				cmd.pipelineBarrier2(vk::DependencyInfo()
-					.setImageMemoryBarriers(imageMemoryBarrierBegin)
+							.setMipLevel(0)
+							.setBaseArrayLayer(i)
+							.setLayerCount(1))
+						.setImageOffset(vk::Offset3D{ 0, 0, 0 })
+						.setImageExtent(vk::Extent3D{
+							imageCreateInfo.extent.width,
+							imageCreateInfo.extent.height,
+							1
+						})
 				);
-			}
 
-			cmd.copyBufferToImage(
-				scratchBuffer,
-				*m_TextureImages,
-				vk::ImageLayout::eTransferDstOptimal,
-				vk::BufferImageCopy()
-					.setBufferOffset(0)
-					.setBufferRowLength(0)
-					.setBufferImageHeight(0)
-					.setImageSubresource(vk::ImageSubresourceLayers()
-						.setAspectMask(vk::ImageAspectFlagBits::eColor)
-						.setMipLevel(0)
-						.setBaseArrayLayer(i)
-						.setLayerCount(1))
-					.setImageOffset(vk::Offset3D{ 0, 0, 0 })
-					.setImageExtent(vk::Extent3D{
-						imageCreateInfo.extent.width,
-						imageCreateInfo.extent.height,
-						1
-					})
-			);
+				if (const auto endResult = cmd.end(); !endResult)
+					Log<LogLevel::Critical>("Failed to end Vulkan command buffer: {}", vk::to_string(endResult.error()));
 
-			if (const auto endResult = cmd.end(); !endResult)
-				Log<LogLevel::Critical>("Failed to end Vulkan normal texture array command buffer: {}", vk::to_string(endResult.error()));
+				const auto fence = device.createFence(vk::FenceCreateInfo());
+				if (!fence)
+					Log<LogLevel::Critical>("Failed to create fence for Vulkan command buffer submission. Error: {}", vk::to_string(fence.error()));
+				const auto cmdSubmit = vk::CommandBufferSubmitInfo().setCommandBuffer(cmd);
+				const auto submitInfo = vk::SubmitInfo2().setCommandBufferInfos(cmdSubmit);
+				if (const auto submitResult = vkCore.SubmitTransferCommandBuffer(submitInfo, *fence.value()); !submitResult)
+					Log<LogLevel::Critical>("Failed to submit Vulkan command buffer: {}", vk::to_string(submitResult.error()));
 
-			const auto fence = device.createFence(vk::FenceCreateInfo());
-			if (!fence)
-				Log<LogLevel::Critical>("Failed to create fence for Vulkan normal texture array command buffer submission. Error: {}", vk::to_string(fence.error()));
-			const auto cmdSubmit = vk::CommandBufferSubmitInfo().setCommandBuffer(cmd);
-			const auto submitInfo = vk::SubmitInfo2().setCommandBufferInfos(cmdSubmit);
-			if (const auto submitResult = vkCore.SubmitTransferCommandBuffer(submitInfo, *fence.value()); !submitResult)
-				Log<LogLevel::Critical>("Failed to submit Vulkan normal texture array command buffer: {}", vk::to_string(submitResult.error()));
+				// Decode into the other slot while the GPU reads the current layer.
+				if (i + 1 < indexing.size())
+					loadLayer(i + 1);
 
-			if (i + 1 < indexing.size())
-			{
-				// preload the next image while moving the current one to the GPU
-				nextTextureIndex = indexing[i + 1];
-				if (model.images[nextTextureIndex].buffer_view != -1)
+				if (const auto waitResult = device.waitForFences(*fence.value(), vk::True, UINT64_MAX); waitResult != vk::Result::eSuccess)
 				{
-					const tg3_buffer_view& bufferView = model.buffer_views[model.images[nextTextureIndex].buffer_view];
-					imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
-				}
-				else
-				{
-					const std::string imagePath = std::string(pathToGltf) + "/" + std::string(model.images[nextTextureIndex].uri.data, model.images[nextTextureIndex].uri.len);
-					imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(imagePath);
+					Log<LogLevel::Error>("Failed to wait for fence for {} texture array. Error: {}", textureType, vk::to_string(waitResult));
 				}
 			}
 
-			if (const auto waitForFencesResult = device.waitForFences(*fence.value(), vk::True, UINT64_MAX); waitForFencesResult != vk::Result::eSuccess)
-				Log<LogLevel::Error>("Failed to wait for fence in VulkanNormalTextureArray constructor: {}", vk::to_string(waitForFencesResult));
-		}
+			vkCore.ReturnTransferPoolToken(token);
 
-		vkCore.ReturnTransferPoolToken(token);
-
-		// Final barrier to transition to shader read only for ray tracing shader
-		auto cmdFinal = vkCore.GetSingleTimeGraphicsCommandBuffer();
-		if (const auto beginResult = cmdFinal.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit)); !beginResult)
-			Log<LogLevel::Critical>("Failed to begin Vulkan final command buffer: {}", vk::to_string(beginResult.error()));
-
-		const std::array imageMemoryBarrierEnd = {
-			vk::ImageMemoryBarrier2()
-				.setSrcStageMask(vk::PipelineStageFlagBits2::eTransfer)
-				.setDstStageMask(vk::PipelineStageFlagBits2::eRayTracingShaderKHR)
-				.setSrcAccessMask(vk::AccessFlagBits2::eTransferWrite)
-				.setDstAccessMask(vk::AccessFlagBits2::eShaderRead)
-				.setOldLayout(vk::ImageLayout::eTransferDstOptimal)
-				.setNewLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
-				.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-				.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-				.setImage(*m_TextureImages)
-				.setSubresourceRange(vk::ImageSubresourceRange()
-					.setAspectMask(vk::ImageAspectFlagBits::eColor)
-					.setBaseMipLevel(0)
-					.setLevelCount(1)
-					.setBaseArrayLayer(0)
-					.setLayerCount(indexing.size()))
-		};
-
-		cmdFinal.pipelineBarrier2(vk::DependencyInfo()
-			.setImageMemoryBarriers(imageMemoryBarrierEnd)
-		);
-
-		if (const auto endResult = cmdFinal.end(); !endResult)
-			Log<LogLevel::Critical>("Failed to end Vulkan final command buffer: {}", vk::to_string(endResult.error()));
-
-		const auto finalFence = device.createFence(vk::FenceCreateInfo());
-		if (!finalFence)
-			Log<LogLevel::Critical>("Failed to create fence for final command buffer submission. Error: {}", vk::to_string(finalFence.error()));
-		const auto cmdFinalSubmit = vk::CommandBufferSubmitInfo().setCommandBuffer(cmdFinal);
-		const auto finalSubmitInfo = vk::SubmitInfo2().setCommandBufferInfos(cmdFinalSubmit);
-		if (const auto submitResult = vkCore.GetGraphicsQueue().submit2(finalSubmitInfo, *finalFence.value()); !submitResult)
-			Log<LogLevel::Critical>("Failed to submit final Vulkan command buffer: {}", vk::to_string(submitResult.error()));
-
-		if (const auto waitForFencesResult = device.waitForFences(*finalFence.value(), vk::True, UINT64_MAX); waitForFencesResult != vk::Result::eSuccess)
-			Log<LogLevel::Error>("Failed to wait for final fence in VulkanNormalTextureArray constructor: {}", vk::to_string(waitForFencesResult));
-	}
-
-	VulkanMetallicRoughnessTextureArray::VulkanMetallicRoughnessTextureArray(const tg3_model& model, const std::vector<u32>& indexing, std::string_view pathToGltf)
-	{
-		const auto& vkCore = VulkanCore::GetInstance();
-		const auto& device = vkCore.GetDevice();
-		const auto& allocator = vkCore.GetVulkanMemoryAllocator();
-
-		auto imageCreateInfo = vk::ImageCreateInfo()
-			.setImageType(vk::ImageType::e2D)
-			.setFormat(vk::Format::eR8G8Unorm)
-			.setMipLevels(1)
-			.setArrayLayers(indexing.size())
-			.setSamples(vk::SampleCountFlagBits::e1)
-			.setTiling(vk::ImageTiling::eOptimal)
-			.setUsage(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst)
-			.setSharingMode(vk::SharingMode::eExclusive)
-			.setInitialLayout(vk::ImageLayout::eUndefined);
-
-		auto scratchBufferInfo = vk::BufferCreateInfo()
-			.setSize(1)
-			.setUsage(vk::BufferUsageFlagBits::eTransferSrc)
-			.setSharingMode(vk::SharingMode::eExclusive);
-
-		{
-			ImageLoader<u8, 4, glm::packed_highp> imageLoader;
-			if (model.images->buffer_view != -1)
-			{
-				const tg3_buffer_view& bufferView = model.buffer_views[model.images->buffer_view];
-				imageLoader = ImageLoader<u8, 4, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
-			}
-			else
-			{
-				const std::string imagePath = std::string{ pathToGltf } + "/" + std::string(model.images->uri.data, model.images->uri.len);
-				imageLoader = ImageLoader<u8, 4, glm::packed_highp>(imagePath);
-			}
-
-			imageCreateInfo.setExtent(vk::Extent3D()
-				.setWidth(static_cast<u32>(imageLoader.GetWidth()))
-				.setHeight(static_cast<u32>(imageLoader.GetHeight()))
-				.setDepth(1));
-
-			scratchBufferInfo.setSize(imageLoader.GetWidth() * imageLoader.GetHeight() * sizeof(u8) * 2);
-
-			Log<LogLevel::Trace>("Loading {} metallic-roughness textures  at {}x{}. This might take some time please have some patience.", indexing.size(), imageLoader.GetWidth(), imageLoader.GetHeight());
-		}
-
-		constexpr auto allocInfo = vma::AllocationCreateInfo()
-			.setUsage(vma::MemoryUsage::eAutoPreferDevice)
-			.setFlags(vma::AllocationCreateFlagBits::eCanAlias);
-
-		auto imageResult = allocator.createImage(imageCreateInfo, allocInfo);
-		if (!imageResult)
-			Log<LogLevel::Critical>("Failed to create Vulkan metallic-roughness texture array image: {}", vk::to_string(imageResult.error()));
-		m_TextureImages = std::move(imageResult).value();
-
-		constexpr auto scratchBufferCreateAllocInfo = vma::AllocationCreateInfo()
-			.setUsage(vma::MemoryUsage::eAutoPreferHost)
-			.setFlags(vma::AllocationCreateFlagBits::eHostAccessSequentialWrite | vma::AllocationCreateFlagBits::eMapped);
-
-		vma::AllocationInfo scratchBufferAllocInfo;
-		auto scratchBufferResult = allocator.createBuffer(scratchBufferInfo, scratchBufferCreateAllocInfo, vk::Optional(scratchBufferAllocInfo));
-		if (!scratchBufferResult)
-			Log<LogLevel::Critical>("Failed to create Vulkan metallic-roughness texture array scratch buffer: {}", vk::to_string(scratchBufferResult.error()));
-		const auto& scratchBuffer = scratchBufferResult.value();
-
-		const auto imageViewCreateInfo = vk::ImageViewCreateInfo()
-				.setImage(*m_TextureImages)
-				.setViewType(vk::ImageViewType::e2DArray)
-				.setFormat(vk::Format::eR8G8Unorm)
-				.setSubresourceRange(vk::ImageSubresourceRange()
-					.setAspectMask(vk::ImageAspectFlagBits::eColor)
-					.setBaseMipLevel(0)
-					.setLevelCount(1)
-					.setBaseArrayLayer(0)
-					.setLayerCount(indexing.size()));
-
-		auto imageViewResult = device.createImageView(imageViewCreateInfo);
-		if (!imageViewResult)
-			Log<LogLevel::Critical>("Failed to create Vulkan metallic-roughness texture array image view: {}", vk::to_string(imageViewResult.error()));
-		m_TextureImageView = std::move(imageViewResult).value();
-
-		ImageLoader<u8, 4, glm::packed_highp> imageLoaderPreLoad;
-		auto nextTextureIndex = indexing[0];
-		if (model.images[nextTextureIndex].buffer_view != -1)
-		{
-			const tg3_buffer_view& bufferView = model.buffer_views[model.images[nextTextureIndex].buffer_view];
-			imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
-		}
-		else
-		{
-			const std::string imagePath = std::string(pathToGltf) + "/" + std::string(model.images[nextTextureIndex].uri.data, model.images[nextTextureIndex].uri.len);
-			imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(imagePath);
-		}
-
-		const auto token = vkCore.GetTransferPoolToken();
-
-		for (u32 i = 0; i < indexing.size(); i++)
-		{
-			if ((i + 1) % 5 == 0 || i + 1 == indexing.size())
-				Log<LogLevel::Trace>("Loading texture {}/{}", i + 1, indexing.size());
-
-			ImageLoader<u8, 4, glm::packed_highp> imageLoader = std::move(imageLoaderPreLoad);
-
-			assert(imageCreateInfo.extent.width == imageLoader.GetWidth() && imageCreateInfo.extent.height == imageLoader.GetHeight() && "All images in the texture array must have the same dimensions");
-
-			// Extract G and B channels from RGBA source and place them into R and G channels of the 2-channel target
-			const auto& sourceData = imageLoader.GetImageData();
-			auto* destPtr = static_cast<u8*>(scratchBufferAllocInfo.pMappedData);
-
-			for (u32 pixelIndex = 0; pixelIndex < sourceData.size(); pixelIndex++)
-			{
-				destPtr[pixelIndex * 2] = sourceData[pixelIndex][2];      // B -> R
-				destPtr[pixelIndex * 2 + 1] = sourceData[pixelIndex][1];  // G -> G
-			}
-
-			auto cmd = vkCore.GetSingleTimeTransferCommandBuffer(token);
-			if (const auto beginResult = cmd.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit)); !beginResult)
+			// Final barrier to transition to shader read only for ray tracing shader
+			auto cmdFinal = vkCore.GetSingleTimeGraphicsCommandBuffer();
+			if (const auto beginResult = cmdFinal.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit)); !beginResult)
 				Log<LogLevel::Critical>("Failed to begin Vulkan command buffer: {}", vk::to_string(beginResult.error()));
 
-			// Only transition layout on first texture
-			if (i == 0)
-			{
-				const std::array imageMemoryBarrierBegin = {
-					vk::ImageMemoryBarrier2()
-						.setSrcStageMask(vk::PipelineStageFlagBits2::eTopOfPipe)
-						.setDstStageMask(vk::PipelineStageFlagBits2::eTransfer)
-						.setSrcAccessMask(vk::AccessFlagBits2::eNone)
-						.setDstAccessMask(vk::AccessFlagBits2::eTransferWrite)
-						.setOldLayout(vk::ImageLayout::eUndefined)
-						.setNewLayout(vk::ImageLayout::eTransferDstOptimal)
-						.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-						.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-						.setImage(*m_TextureImages)
-						.setSubresourceRange(vk::ImageSubresourceRange()
-							.setAspectMask(vk::ImageAspectFlagBits::eColor)
-							.setBaseMipLevel(0)
-							.setLevelCount(1)
-							.setBaseArrayLayer(0)
-							.setLayerCount(indexing.size()))
-				};
-
-				cmd.pipelineBarrier2(vk::DependencyInfo()
-					.setImageMemoryBarriers(imageMemoryBarrierBegin)
-				);
-			}
-
-			cmd.copyBufferToImage(
-				scratchBuffer,
-				*m_TextureImages,
-				vk::ImageLayout::eTransferDstOptimal,
-				vk::BufferImageCopy()
-					.setBufferOffset(0)
-					.setBufferRowLength(0)
-					.setBufferImageHeight(0)
-					.setImageSubresource(vk::ImageSubresourceLayers()
+			const std::array imageMemoryBarrierEnd = {
+				vk::ImageMemoryBarrier2()
+					.setSrcStageMask(vk::PipelineStageFlagBits2::eTransfer)
+					.setDstStageMask(vk::PipelineStageFlagBits2::eRayTracingShaderKHR)
+					.setSrcAccessMask(vk::AccessFlagBits2::eTransferWrite)
+					.setDstAccessMask(vk::AccessFlagBits2::eShaderRead)
+					.setOldLayout(vk::ImageLayout::eTransferDstOptimal)
+					.setNewLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
+					.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+					.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+					.setImage(*textureImages)
+					.setSubresourceRange(vk::ImageSubresourceRange()
 						.setAspectMask(vk::ImageAspectFlagBits::eColor)
-						.setMipLevel(0)
-						.setBaseArrayLayer(i)
-						.setLayerCount(1))
-					.setImageOffset(vk::Offset3D{ 0, 0, 0 })
-					.setImageExtent(vk::Extent3D{
-						imageCreateInfo.extent.width,
-						imageCreateInfo.extent.height,
-						1
-					})
+						.setBaseMipLevel(0)
+						.setLevelCount(1)
+						.setBaseArrayLayer(0)
+						.setLayerCount(indexing.size()))
+			};
+
+			cmdFinal.pipelineBarrier2(vk::DependencyInfo()
+				.setImageMemoryBarriers(imageMemoryBarrierEnd)
 			);
 
-			if (const auto endResult = cmd.end(); !endResult)
+			if (const auto endResult = cmdFinal.end(); !endResult)
 				Log<LogLevel::Critical>("Failed to end Vulkan command buffer: {}", vk::to_string(endResult.error()));
 
-			const auto fence = device.createFence(vk::FenceCreateInfo());
-			if (!fence)
-				Log<LogLevel::Critical>("Failed to create fence for Vulkan command buffer submission. Error: {}", vk::to_string(fence.error()));
-			const auto cmdSubmit = vk::CommandBufferSubmitInfo().setCommandBuffer(cmd);
-			const auto submitInfo = vk::SubmitInfo2().setCommandBufferInfos(cmdSubmit);
-			if (const auto submitResult = vkCore.SubmitTransferCommandBuffer(submitInfo, *fence.value()); !submitResult)
+			const auto finalFence = device.createFence(vk::FenceCreateInfo());
+			if (!finalFence)
+				Log<LogLevel::Critical>("Failed to create fence for Vulkan command buffer submission. Error: {}", vk::to_string(finalFence.error()));
+			const auto cmdFinalSubmit = vk::CommandBufferSubmitInfo().setCommandBuffer(cmdFinal);
+			const auto finalSubmitInfo = vk::SubmitInfo2().setCommandBufferInfos(cmdFinalSubmit);
+			if (const auto submitResult = vkCore.GetGraphicsQueue().submit2(finalSubmitInfo, *finalFence.value()); !submitResult)
 				Log<LogLevel::Critical>("Failed to submit Vulkan command buffer: {}", vk::to_string(submitResult.error()));
 
-			if (i + 1 < indexing.size())
-			{
-				// preload the next image while moving the current one to the GPU
-				nextTextureIndex = indexing[i + 1];
-				if (model.images[nextTextureIndex].buffer_view != -1)
-				{
-					const tg3_buffer_view& bufferView = model.buffer_views[model.images[nextTextureIndex].buffer_view];
-					imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
-				}
-				else
-				{
-					const std::string imagePath = std::string(pathToGltf) + "/" + std::string(model.images[nextTextureIndex].uri.data, model.images[nextTextureIndex].uri.len);
-					imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(imagePath);
-				}
-			}
-
-			if (const auto waitResult = device.waitForFences(*fence.value(), vk::True, UINT64_MAX); waitResult != vk::Result::eSuccess)
-			{
-				Log<LogLevel::Error>("Failed to wait for fence in VulkanMetallicRoughnessTextureArray constructor. Error: {}", vk::to_string(waitResult));
-			}
+			if (const auto waitResult = device.waitForFences(*finalFence.value(), vk::True, UINT64_MAX); waitResult != vk::Result::eSuccess)
+				Log<LogLevel::Error>("Failed to wait for final fence for {} texture array. Error: {}", textureType, vk::to_string(waitResult));
 		}
-
-		vkCore.ReturnTransferPoolToken(token);
-
-		// Final barrier to transition to shader read only for ray tracing shader
-		auto cmdFinal = vkCore.GetSingleTimeGraphicsCommandBuffer();
-		if (const auto beginResult = cmdFinal.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit)); !beginResult)
-			Log<LogLevel::Critical>("Failed to begin Vulkan command buffer: {}", vk::to_string(beginResult.error()));
-
-		const std::array imageMemoryBarrierEnd = {
-			vk::ImageMemoryBarrier2()
-				.setSrcStageMask(vk::PipelineStageFlagBits2::eTransfer)
-				.setDstStageMask(vk::PipelineStageFlagBits2::eRayTracingShaderKHR)
-				.setSrcAccessMask(vk::AccessFlagBits2::eTransferWrite)
-				.setDstAccessMask(vk::AccessFlagBits2::eShaderRead)
-				.setOldLayout(vk::ImageLayout::eTransferDstOptimal)
-				.setNewLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
-				.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-				.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-				.setImage(*m_TextureImages)
-				.setSubresourceRange(vk::ImageSubresourceRange()
-					.setAspectMask(vk::ImageAspectFlagBits::eColor)
-					.setBaseMipLevel(0)
-					.setLevelCount(1)
-					.setBaseArrayLayer(0)
-					.setLayerCount(indexing.size()))
-		};
-
-		cmdFinal.pipelineBarrier2(vk::DependencyInfo()
-			.setImageMemoryBarriers(imageMemoryBarrierEnd)
-		);
-
-		if (const auto endResult = cmdFinal.end(); !endResult)
-			Log<LogLevel::Critical>("Failed to end Vulkan command buffer: {}", vk::to_string(endResult.error()));
-
-		const auto finalFence = device.createFence(vk::FenceCreateInfo());
-		if (!finalFence)
-			Log<LogLevel::Critical>("Failed to create fence for Vulkan command buffer submission. Error: {}", vk::to_string(finalFence.error()));
-		const auto cmdFinalSubmit = vk::CommandBufferSubmitInfo().setCommandBuffer(cmdFinal);
-		const auto finalSubmitInfo = vk::SubmitInfo2().setCommandBufferInfos(cmdFinalSubmit);
-		if (const auto submitResult = vkCore.GetGraphicsQueue().submit2(finalSubmitInfo, *finalFence.value()); !submitResult)
-			Log<LogLevel::Critical>("Failed to submit Vulkan command buffer: {}", vk::to_string(submitResult.error()));
-
-		if (const auto waitResult = device.waitForFences(*finalFence.value(), vk::True, UINT64_MAX); waitResult != vk::Result::eSuccess)
-			Log<LogLevel::Error>("Failed to wait for final fence in VulkanMetallicRoughnessTextureArray constructor. Error: {}", vk::to_string(waitResult));
 	}
 
-	VulkanEmissiveTextureArray::VulkanEmissiveTextureArray(const tg3_model& model, const std::vector<u32>& indexing, std::string_view pathToGltf)
+	VulkanColourTextureArray::VulkanColourTextureArray(const tg3_model& model, const std::span<const u32> indexing, const std::string_view pathToGltf)
 	{
-		const auto& vkCore = VulkanCore::GetInstance();
-		const auto& device = vkCore.GetDevice();
-		const auto& allocator = vkCore.GetVulkanMemoryAllocator();
+		LoadTextureArray<4>(model, indexing, pathToGltf, m_TextureImages, m_TextureImageView, "colour", vk::Format::eR8G8B8A8Srgb);
+	}
 
-		auto imageCreateInfo = vk::ImageCreateInfo()
-			.setImageType(vk::ImageType::e2D)
-			.setFormat(vk::Format::eR8G8B8A8Srgb)
-			.setMipLevels(1)
-			.setArrayLayers(indexing.size())
-			.setSamples(vk::SampleCountFlagBits::e1)
-			.setTiling(vk::ImageTiling::eOptimal)
-			.setUsage(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst)
-			.setSharingMode(vk::SharingMode::eExclusive)
-			.setInitialLayout(vk::ImageLayout::eUndefined);
+	/*VulkanNormalTextureArray::VulkanNormalTextureArray(const tg3_model& model, const std::vector<u32>& indexing, const std::string_view pathToGltf)
+	{
+		LoadTextureArray<2>(model, indexing, pathToGltf, m_TextureImages, m_TextureImageView, "normal", vk::Format::eR8G8Unorm);
+	}*/
 
-		auto scratchBufferInfo = vk::BufferCreateInfo()
-			.setSize(1)
-			.setUsage(vk::BufferUsageFlagBits::eTransferSrc)
-			.setSharingMode(vk::SharingMode::eExclusive);
+	VulkanNormalTextureArray::VulkanNormalTextureArray(const tg3_model& model, const std::span<const u32> indexing, const std::string_view pathToGltf)
+	{
+		LoadTextureArray<4>(model, indexing, pathToGltf, m_TextureImages, m_TextureImageView, "normal", vk::Format::eR8G8B8A8Unorm);
+	}
 
-		{
-			ImageLoader<u8, 4, glm::packed_highp> imageLoader;
-			if (model.images->buffer_view != -1)
-			{
-				const tg3_buffer_view& bufferView = model.buffer_views[model.images->buffer_view];
-				imageLoader = ImageLoader<u8, 4, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
-			}
-			else
-			{
-				const std::string imagePath = std::string{ pathToGltf } + "/" + std::string(model.images->uri.data, model.images->uri.len);
-				imageLoader = ImageLoader<u8, 4, glm::packed_highp>(imagePath);
-			}
+	VulkanMetallicRoughnessTextureArray::VulkanMetallicRoughnessTextureArray(const tg3_model& model, const std::span<const u32> indexing, const std::string_view pathToGltf)
+	{
+		LoadTextureArray<2, 1>(model, indexing, pathToGltf, m_TextureImages, m_TextureImageView, "metallic-roughness", vk::Format::eR8G8Unorm,
+			vk::ComponentMapping{
+				vk::ComponentSwizzle::eG, vk::ComponentSwizzle::eR,
+				vk::ComponentSwizzle::eZero, vk::ComponentSwizzle::eOne
+			});
+	}
 
-			imageCreateInfo.setExtent(vk::Extent3D()
-				.setWidth(static_cast<u32>(imageLoader.GetWidth()))
-				.setHeight(static_cast<u32>(imageLoader.GetHeight()))
-				.setDepth(1));
-
-			scratchBufferInfo.setSize(imageLoader.GetWidth() * imageLoader.GetHeight() * sizeof(u8) * 4);
-
-			Log<LogLevel::Trace>("Loading {} emissive textures  at {}x{}. This might take some time please have some patience.", indexing.size(), imageLoader.GetWidth(), imageLoader.GetHeight());
-		}
-
-		constexpr auto allocInfo = vma::AllocationCreateInfo()
-			.setUsage(vma::MemoryUsage::eAutoPreferDevice)
-			.setFlags(vma::AllocationCreateFlagBits::eCanAlias);
-
-		auto imageResult = allocator.createImage(imageCreateInfo, allocInfo);
-		if (!imageResult)
-			Log<LogLevel::Critical>("Failed to create Vulkan emissive texture array image: {}", vk::to_string(imageResult.error()));
-		m_TextureImages = std::move(imageResult).value();
-
-		constexpr auto scratchBufferCreateAllocInfo = vma::AllocationCreateInfo()
-			.setUsage(vma::MemoryUsage::eAutoPreferHost)
-			.setFlags(vma::AllocationCreateFlagBits::eHostAccessSequentialWrite | vma::AllocationCreateFlagBits::eMapped);
-
-		vma::AllocationInfo scratchBufferAllocInfo;
-		auto scratchBufferResult = allocator.createBuffer(scratchBufferInfo, scratchBufferCreateAllocInfo, vk::Optional(scratchBufferAllocInfo));
-		if (!scratchBufferResult)
-			Log<LogLevel::Critical>("Failed to create Vulkan emissive texture array scratch buffer: {}", vk::to_string(scratchBufferResult.error()));
-		const auto& scratchBuffer = scratchBufferResult.value();
-
-		const auto imageViewCreateInfo = vk::ImageViewCreateInfo()
-				.setImage(*m_TextureImages)
-				.setViewType(vk::ImageViewType::e2DArray)
-				.setFormat(vk::Format::eR8G8B8A8Srgb)
-				.setSubresourceRange(vk::ImageSubresourceRange()
-					.setAspectMask(vk::ImageAspectFlagBits::eColor)
-					.setBaseMipLevel(0)
-					.setLevelCount(1)
-					.setBaseArrayLayer(0)
-					.setLayerCount(indexing.size()));
-
-		auto imageViewResult = device.createImageView(imageViewCreateInfo);
-		if (!imageViewResult)
-			Log<LogLevel::Critical>("Failed to create Vulkan emissive texture array image view: {}", vk::to_string(imageViewResult.error()));
-		m_TextureImageView = std::move(imageViewResult).value();
-
-		ImageLoader<u8, 4, glm::packed_highp> imageLoaderPreLoad;
-		auto nextTextureIndex = indexing[0];
-		if (model.images[nextTextureIndex].buffer_view != -1)
-		{
-			const tg3_buffer_view& bufferView = model.buffer_views[model.images[nextTextureIndex].buffer_view];
-			imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
-		}
-		else
-		{
-			const std::string imagePath = std::string(pathToGltf) + "/" + std::string(model.images[nextTextureIndex].uri.data, model.images[nextTextureIndex].uri.len);
-			imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(imagePath);
-		}
-
-		const auto token = vkCore.GetTransferPoolToken();
-
-		for (u32 i = 0; i < indexing.size(); i++)
-		{
-			if ((i + 1) % 5 == 0 || i + 1 == indexing.size())
-				Log<LogLevel::Trace>("Loading texture {}/{}", i + 1, indexing.size());
-
-			ImageLoader<u8, 4, glm::packed_highp> imageLoader = std::move(imageLoaderPreLoad);
-
-			assert(imageCreateInfo.extent.width == imageLoader.GetWidth() && imageCreateInfo.extent.height == imageLoader.GetHeight() && "All images in the texture array must have the same dimensions");
-
-			std::memcpy(scratchBufferAllocInfo.pMappedData, imageLoader.GetImageData().data(), scratchBufferInfo.size);
-
-			auto cmd = vkCore.GetSingleTimeTransferCommandBuffer(token);
-			if (const auto submitResult = cmd.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit)); !submitResult)
-				Log<LogLevel::Critical>("Failed to begin Vulkan command buffer: {}", vk::to_string(submitResult.error()));
-
-			// Only transition layout on first texture
-			if (i == 0)
-			{
-				const std::array imageMemoryBarrierBegin = {
-					vk::ImageMemoryBarrier2()
-						.setSrcStageMask(vk::PipelineStageFlagBits2::eTopOfPipe)
-						.setDstStageMask(vk::PipelineStageFlagBits2::eTransfer)
-						.setSrcAccessMask(vk::AccessFlagBits2::eNone)
-						.setDstAccessMask(vk::AccessFlagBits2::eTransferWrite)
-						.setOldLayout(vk::ImageLayout::eUndefined)
-						.setNewLayout(vk::ImageLayout::eTransferDstOptimal)
-						.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-						.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-						.setImage(*m_TextureImages)
-						.setSubresourceRange(vk::ImageSubresourceRange()
-							.setAspectMask(vk::ImageAspectFlagBits::eColor)
-							.setBaseMipLevel(0)
-							.setLevelCount(1)
-							.setBaseArrayLayer(0)
-							.setLayerCount(indexing.size()))
-				};
-
-				cmd.pipelineBarrier2(vk::DependencyInfo()
-					.setImageMemoryBarriers(imageMemoryBarrierBegin)
-				);
-			}
-
-			cmd.copyBufferToImage(
-				scratchBuffer,
-				*m_TextureImages,
-				vk::ImageLayout::eTransferDstOptimal,
-				vk::BufferImageCopy()
-					.setBufferOffset(0)
-					.setBufferRowLength(0)
-					.setBufferImageHeight(0)
-					.setImageSubresource(vk::ImageSubresourceLayers()
-						.setAspectMask(vk::ImageAspectFlagBits::eColor)
-						.setMipLevel(0)
-						.setBaseArrayLayer(i)
-						.setLayerCount(1))
-					.setImageOffset(vk::Offset3D{ 0, 0, 0 })
-					.setImageExtent(vk::Extent3D{
-						imageCreateInfo.extent.width,
-						imageCreateInfo.extent.height,
-						1
-					})
-			);
-
-			if (const auto endResult = cmd.end(); !endResult)
-				Log<LogLevel::Critical>("Failed to end Vulkan command buffer: {}", vk::to_string(endResult.error()));
-
-			auto fence = device.createFence(vk::FenceCreateInfo());
-			if (!fence)
-				Log<LogLevel::Critical>("Failed to create Vulkan fence: {}", vk::to_string(fence.error()));
-			const auto cmdSubmit = vk::CommandBufferSubmitInfo().setCommandBuffer(cmd);
-			const auto submitInfo = vk::SubmitInfo2().setCommandBufferInfos(cmdSubmit);
-			if (const auto submitCmdResult =  vkCore.SubmitTransferCommandBuffer(submitInfo, *fence.value()); !submitCmdResult)
-				Log<LogLevel::Critical>("Failed to submit Vulkan command buffer: {}", vk::to_string(submitCmdResult.error()));
-
-			if (i + 1 < indexing.size())
-			{
-				// preload the next image while moving the current one to the GPU
-				nextTextureIndex = indexing[i + 1];
-				if (model.images[nextTextureIndex].buffer_view != -1)
-				{
-					const tg3_buffer_view& bufferView = model.buffer_views[model.images[nextTextureIndex].buffer_view];
-					imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(std::span(std::bit_cast<std::byte*>(model.buffers[bufferView.buffer].data.data) + bufferView.byte_offset, bufferView.byte_length));
-				}
-				else
-				{
-					const std::string imagePath = std::string(pathToGltf) + "/" + std::string(model.images[nextTextureIndex].uri.data, model.images[nextTextureIndex].uri.len);
-					imageLoaderPreLoad = ImageLoader<u8, 4, glm::packed_highp>(imagePath);
-				}
-			}
-
-			if (const auto waitFenceResult = device.waitForFences(*fence.value(), vk::True, UINT64_MAX); waitFenceResult != vk::Result::eSuccess)
-				Log<LogLevel::Error>("Failed to wait for fence in VulkanEmissiveTextureArray constructor. Error: {}", vk::to_string(waitFenceResult));
-		}
-
-		vkCore.ReturnTransferPoolToken(token);
-
-		// Final barrier to transition to shader read only for ray tracing shader
-		auto cmdFinal = vkCore.GetSingleTimeGraphicsCommandBuffer();
-		if (const auto beginCmdResult = cmdFinal.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit)); !beginCmdResult)
-			Log<LogLevel::Critical>("Failed to begin Vulkan command buffer: {}", vk::to_string(beginCmdResult.error()));
-
-		const std::array imageMemoryBarrierEnd = {
-			vk::ImageMemoryBarrier2()
-				.setSrcStageMask(vk::PipelineStageFlagBits2::eTransfer)
-				.setDstStageMask(vk::PipelineStageFlagBits2::eRayTracingShaderKHR)
-				.setSrcAccessMask(vk::AccessFlagBits2::eTransferWrite)
-				.setDstAccessMask(vk::AccessFlagBits2::eShaderRead)
-				.setOldLayout(vk::ImageLayout::eTransferDstOptimal)
-				.setNewLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
-				.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-				.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-				.setImage(*m_TextureImages)
-				.setSubresourceRange(vk::ImageSubresourceRange()
-					.setAspectMask(vk::ImageAspectFlagBits::eColor)
-					.setBaseMipLevel(0)
-					.setLevelCount(1)
-					.setBaseArrayLayer(0)
-					.setLayerCount(indexing.size()))
-		};
-
-		cmdFinal.pipelineBarrier2(vk::DependencyInfo()
-			.setImageMemoryBarriers(imageMemoryBarrierEnd)
-		);
-
-		if (const auto endCmdResult = cmdFinal.end(); !endCmdResult)
-			Log<LogLevel::Critical>("Failed to end Vulkan command buffer: {}", vk::to_string(endCmdResult.error()));
-
-		const auto finalFence = device.createFence(vk::FenceCreateInfo());
-		if (!finalFence)
-			Log<LogLevel::Critical>("Failed to create fence for Vulkan command buffer submission. Error: {}", vk::to_string(finalFence.error()));
-		const auto cmdFinalSubmit = vk::CommandBufferSubmitInfo().setCommandBuffer(cmdFinal);
-		const auto finalSubmitInfo = vk::SubmitInfo2().setCommandBufferInfos(cmdFinalSubmit);
-		if (const auto submitResult = vkCore.GetGraphicsQueue().submit2(finalSubmitInfo, finalFence.value()); !submitResult)
-			Log<LogLevel::Critical>("Failed to submit Vulkan command buffer: {}", vk::to_string(submitResult.error()));
-
-		if (const auto waitFenceResult = device.waitForFences(*finalFence.value(), vk::True, UINT64_MAX); waitFenceResult != vk::Result::eSuccess)
-			Log<LogLevel::Error>("Failed to wait for final fence in VulkanEmissiveTextureArray constructor. Error: {}", vk::to_string(waitFenceResult));
+	VulkanEmissiveTextureArray::VulkanEmissiveTextureArray(const tg3_model& model, const std::span<const u32> indexing, const std::string_view pathToGltf)
+	{
+		LoadTextureArray<4>(model, indexing, pathToGltf, m_TextureImages, m_TextureImageView, "emissive", vk::Format::eR8G8B8A8Srgb);
 	}
 }

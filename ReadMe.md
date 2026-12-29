@@ -38,7 +38,7 @@ The images below were rendered on the RTXDI branch (as of 2026-12-17), which bui
 - Dear ImGui UI (`OOPWithCpp/3rdParty/Projects/git/ImGui`)
 - `glm` maths (`OOPWithCpp/3rdParty/HeaderOnly/git/GLM`)
 - `NRD` GPU ray tracing denoising (`OOPWithCpp/3rdParty/Projects/git/NRD`)
-- `stb_image` loading (`OOPWithCpp/3rdParty/HeaderOnly/git/stbImage`)
+- Static OpenImageIO for file and embedded texture loading, including WebP, PNG, GIF, JPEG and JPEG XL
 - `tinygltf_v3` for GLTF loading (`OOPWithCpp/3rdParty/Projects/Src/TinyGLTF`)
 - `assimp` for model loading (`OOPWithCpp/3rdParty/Projects/git/assimp`)
 - `Vulkan Memory Allocator` for GPU memory management (`OOPWithCpp/3rdParty/HeaderOnly/git/VMAhpp`)
@@ -94,6 +94,7 @@ The images below were rendered on the RTXDI branch (as of 2026-12-17), which bui
 ## Getting Started (CMake)
 - Make sure Git LFS is installed (see Requirements), then run `git lfs install` once before cloning
 - Clone the repository with `git clone --recurse-submodules https://github.com/Forward-Fax3/VulkanPathTracing.git`
+- The first build downloads and compiles missing OpenImageIO dependencies. The static OpenImageIO builds share those dependencies and target x86-64-v2 (SSE4.2), x86-64-v3 (AVX2), and x86-64-v4 (AVX-512).
 - build configurations:
 	- `clang_Debug`
 	- `clang_Debug_Optimized`

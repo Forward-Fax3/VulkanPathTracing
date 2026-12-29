@@ -5,9 +5,6 @@
 	path = OOPWithCpp/3rdParty/Projects/git/ImGui
 	url = https://github.com/ocornut/imgui.git
 	branch = docking
-[submodule "OOPWithCpp/3rdParty/HeaderOnly/git/stbImage"]
-	path = OOPWithCpp/3rdParty/HeaderOnly/git/stbImage
-	url = https://github.com/nothings/stb.git
 [submodule "OOPWithCpp/3rdParty/HeaderOnly/git/GLM"]
 	path = OOPWithCpp/3rdParty/HeaderOnly/git/GLM
 	url = https://github.com/g-truc/glm.git
@@ -23,3 +20,6 @@
 [submodule "OOPWithCpp/3rdParty/Projects/git/RTXDI"]
 	path = OOPWithCpp/3rdParty/Projects/git/RTXDI
 	url = https://github.com/NVIDIA-RTX/RTXDI-Library.git
+[submodule "OOPWithCpp/3rdParty/Projects/git/OpenImageIO"]
+	path = OOPWithCpp/3rdParty/Projects/git/OpenImageIO
+	url = https://github.com/AcademySoftwareFoundation/OpenImageIO.git
