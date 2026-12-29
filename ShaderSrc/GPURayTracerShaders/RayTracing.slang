@@ -630,7 +630,7 @@ void ClosestHitShader(inout RayPayload payload, in BuiltInTriangleIntersectionAt
     float roughness = mat.roughnessFactor;
     if (mat.metallicRoughnessTextureIndex != 0xFFFFFFFFUL)
     {
-        float2 metallicRoughness = metallicRoughnessTextures.SampleLevel(textureSampler, float3(hitData.UV[mat.metallicRoughnessTextureCoords], mat.metallicRoughnessTextureIndex), 0.0f).xy;
+        float2 metallicRoughness = metallicRoughnessTextures.SampleLevel(textureSampler, float3(hitData.UV[mat.metallicRoughnessTextureCoords], mat.metallicRoughnessTextureIndex), 0.0f).rg;
         metallicness *= metallicRoughness.x;
         roughness *= metallicRoughness.y;
     }

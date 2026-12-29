@@ -22,13 +22,13 @@ namespace OWC
 
 		// Load Earth sphere
 		{
-			auto earthTexture = std::make_shared<ImageTexture>("../Images/earthmap.jpg");
+			auto earthTexture = std::make_shared<ImageTexture>("Images/earthmap.webp");
 			auto earthMaterial = std::make_shared<Lambertian>(earthTexture);
 			m_SceneObjects->AddObject(std::make_shared<Sphere>(Vec3(0.0f, 0.0f, 0.0f), 1.0f, earthMaterial));
 		}
 		// sun
 		{
-			auto sunMaterial = std::make_shared<DefusedLight>(Colour(1.0f), 500.0f);
+			auto sunMaterial = std::make_shared<DefusedLight>(Colour(1.0f), 125.0f);
 			const auto sunSphere = std::make_shared<Sphere>(Point(50.0f, -50.0f, -50.0f), 10.0f, sunMaterial);
 			m_SceneObjects->AddObject(sunSphere);
 		}

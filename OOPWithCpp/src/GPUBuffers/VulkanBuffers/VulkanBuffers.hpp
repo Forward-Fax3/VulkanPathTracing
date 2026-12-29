@@ -228,7 +228,7 @@ namespace OWC::Graphics
 	{
 	public:
 		VulkanColourTextureArray() = delete;
-		explicit VulkanColourTextureArray(const tg3_model& model, const std::vector<u32>& indexing, std::string_view pathToGltf);
+		explicit VulkanColourTextureArray(const tg3_model& model, std::span<const u32> indexing, std::string_view pathToGltf);
 		~VulkanColourTextureArray() override = default;
 
 		[[nodiscard]] const vk::Image& getImages() const override { return *m_TextureImages; }
@@ -243,7 +243,7 @@ namespace OWC::Graphics
 	{
 	public:
 		VulkanNormalTextureArray() = delete;
-		explicit VulkanNormalTextureArray(const tg3_model& model, const std::vector<u32>& indexing, std::string_view pathToGltf);
+		explicit VulkanNormalTextureArray(const tg3_model& model, std::span<const u32> indexing, std::string_view pathToGltf);
 		~VulkanNormalTextureArray() override = default;
 
 		[[nodiscard]] const vk::Image& getImages() const override { return *m_TextureImages; }
@@ -258,7 +258,7 @@ namespace OWC::Graphics
 	{
 	public:
 		VulkanMetallicRoughnessTextureArray() = delete;
-		explicit VulkanMetallicRoughnessTextureArray(const tg3_model& model, const std::vector<u32>& indexing, std::string_view pathToGltf);
+		explicit VulkanMetallicRoughnessTextureArray(const tg3_model& model, std::span<const u32> indexing, std::string_view pathToGltf);
 		~VulkanMetallicRoughnessTextureArray() override = default;
 
 		[[nodiscard]] const vk::Image& getImages() const override { return *m_TextureImages; }
@@ -273,7 +273,7 @@ namespace OWC::Graphics
 	{
 	public:
 		VulkanEmissiveTextureArray() = delete;
-		explicit VulkanEmissiveTextureArray(const tg3_model& model, const std::vector<u32>& indexing, std::string_view pathToGltf);
+		explicit VulkanEmissiveTextureArray(const tg3_model& model, std::span<const u32> indexing, std::string_view pathToGltf);
 		~VulkanEmissiveTextureArray() override = default;
 
 		[[nodiscard]] const vk::Image& getImages() const override { return *m_TextureImages; }

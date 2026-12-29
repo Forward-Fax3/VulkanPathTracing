@@ -1,6 +1,7 @@
 ﻿#include <bitset>
 #include <iostream>
 
+#include <OpenImageIO/thread.h>
 #include "Application.hpp"
 
 
@@ -24,4 +25,6 @@ extern "C" ENTRY_POINT_EXPORT void EntryPoint(int, char**)
 		OWC::Application app(runFlags);
 		app.Run();
 	}
+	// Join image workers before StartProj unloads the renderer.
+	OIIO::default_thread_pool_shutdown();
 }

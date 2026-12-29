@@ -12,6 +12,7 @@
 #include "GLTFLoaderHelper.hpp"
 #include <tiny_gltf_v3.h>
 #include <filesystem>
+#include <span>
 #include <thread>
 
 #include "glm/ext/matrix_transform.hpp"
@@ -134,19 +135,33 @@ namespace OWC
             std::vector<u32> metallicRoughnessTexturesOrderIndex;
             std::vector<u32> emissiveTexturesOrderIndex;
 
-            for (uSize i = 0; i < model.materials_count; i++)
+            const auto textureLayer = [&model](const i32 index, std::vector<u32>& images) -> i32
             {
-                const tg3_material& mat = model.materials[i];
+                if (index < 0 || static_cast<u32>(index) >= model.textures_count)
+                    return -1;
 
-                if (mat.pbr_metallic_roughness.base_color_texture.index != -1 && std::ranges::find(colourTexturesOrderIndex, model.textures[mat.pbr_metallic_roughness.base_color_texture.index].source) == colourTexturesOrderIndex.end())
-                    colourTexturesOrderIndex.emplace_back(model.textures[mat.pbr_metallic_roughness.base_color_texture.index].source);
-                if (mat.pbr_metallic_roughness.metallic_roughness_texture.index != -1 && std::ranges::find(metallicRoughnessTexturesOrderIndex, model.textures[mat.pbr_metallic_roughness.metallic_roughness_texture.index].source) == metallicRoughnessTexturesOrderIndex.end())
-                    metallicRoughnessTexturesOrderIndex.emplace_back(model.textures[mat.pbr_metallic_roughness.metallic_roughness_texture.index].source);
-                if (mat.normal_texture.index != -1 && std::ranges::find(normalTexturesOrderIndex, model.textures[mat.normal_texture.index].source) == normalTexturesOrderIndex.end())
-                    normalTexturesOrderIndex.emplace_back(model.textures[mat.normal_texture.index].source);
-                if (mat.emissive_texture.index != -1 && std::ranges::find(emissiveTexturesOrderIndex, model.textures[mat.emissive_texture.index].source) == emissiveTexturesOrderIndex.end())
-                    emissiveTexturesOrderIndex.emplace_back(model.textures[mat.emissive_texture.index].source);
-            }
+                const auto& texture = model.textures[index];
+                i32 source = texture.source;
+                // EXT_texture_webp may supply the only image or override a JPEG/PNG fallback.
+                for (const auto& [name, valueExtension] : std::span(texture.ext.extensions, texture.ext.extensions_count))
+                {
+                    if (tg3_str_equals_cstr(name, TG3_EXT_TEXTURE_WEBP))
+                        continue;
+                    for (const auto& [key, value] : std::span(valueExtension.object_data, valueExtension.object_count))
+                        if (tg3_str_equals_cstr(key, "source") &&
+                            value.type == TG3_VALUE_INT && value.int_val >= 0 &&
+                            value.int_val < model.images_count)
+                            source = static_cast<i32>(value.int_val);
+                }
+                if (source < 0 || static_cast<u32>(source) >= model.images_count)
+                    return -1;
+
+                const auto found = std::ranges::find(images, static_cast<u32>(source));
+                const auto layer = static_cast<i32>(std::distance(images.begin(), found));
+                if (found == images.end())
+                    images.emplace_back(source);
+                return layer;
+            };
 
             std::string materialDataToPrint = "\n\n";
             std::vector<GPUMaterialData> materialData;
@@ -154,6 +169,11 @@ namespace OWC
             for (uSize i = 0; i < model.materials_count; i++)
             {
                 const tg3_material& mat = model.materials[i];
+
+                const auto colourLayer = textureLayer(mat.pbr_metallic_roughness.base_color_texture.index, colourTexturesOrderIndex);
+                const auto metallicRoughnessLayer = textureLayer(mat.pbr_metallic_roughness.metallic_roughness_texture.index, metallicRoughnessTexturesOrderIndex);
+                const auto normalLayer = textureLayer(mat.normal_texture.index, normalTexturesOrderIndex);
+                const auto emissiveLayer = textureLayer(mat.emissive_texture.index, emissiveTexturesOrderIndex);
 
                 materialDataToPrint += std::format("\tMaterial Data:\n"
                         "\t\tMetallic Roughness Base Colour Factor: {}, {}, {}, {}\n"
@@ -172,19 +192,19 @@ namespace OWC
                         mat.pbr_metallic_roughness.metallic_factor,
                         mat.pbr_metallic_roughness.roughness_factor,
                         mat.pbr_metallic_roughness.base_color_texture.index,
-                        mat.pbr_metallic_roughness.base_color_texture.index != -1 ? std::distance(colourTexturesOrderIndex.begin(), std::ranges::find(colourTexturesOrderIndex, mat.pbr_metallic_roughness.base_color_texture.index)) : -1,
+                        colourLayer,
                         mat.pbr_metallic_roughness.base_color_texture.tex_coord,
                         mat.pbr_metallic_roughness.metallic_roughness_texture.index,
-                        mat.pbr_metallic_roughness.metallic_roughness_texture.index != -1 ? std::distance(metallicRoughnessTexturesOrderIndex.begin(), std::ranges::find(metallicRoughnessTexturesOrderIndex, mat.pbr_metallic_roughness.metallic_roughness_texture.index)) : -1,
+                        metallicRoughnessLayer,
                         mat.pbr_metallic_roughness.metallic_roughness_texture.tex_coord,
                         mat.emissive_factor[0],
                         mat.emissive_factor[1],
                         mat.emissive_factor[2],
                         mat.normal_texture.index,
-                        (mat.normal_texture.index != -1 ? std::distance(normalTexturesOrderIndex.begin(), std::ranges::find(normalTexturesOrderIndex, mat.normal_texture.index)) : -1),
+                        normalLayer,
                         mat.normal_texture.tex_coord,
                         mat.emissive_texture.index,
-                        (mat.emissive_texture.index != -1 ? std::distance(emissiveTexturesOrderIndex.begin(), std::ranges::find(emissiveTexturesOrderIndex, mat.emissive_texture.index)) : -1),
+                        emissiveLayer,
                         mat.emissive_texture.tex_coord,
                         mat.alpha_cutoff
                     );
@@ -193,14 +213,14 @@ namespace OWC
                     Vec4p(glm::make_vec4(mat.pbr_metallic_roughness.base_color_factor)),
                     static_cast<f32>(mat.pbr_metallic_roughness.metallic_factor),
                     static_cast<f32>(mat.pbr_metallic_roughness.roughness_factor),
-                    (mat.pbr_metallic_roughness.base_color_texture.index != -1 ? std::distance(colourTexturesOrderIndex.begin(), std::ranges::find(colourTexturesOrderIndex, model.textures[mat.pbr_metallic_roughness.base_color_texture.index].source)) : -1),
+                    colourLayer,
                     mat.pbr_metallic_roughness.base_color_texture.tex_coord,
-                    (mat.pbr_metallic_roughness.metallic_roughness_texture.index != -1 ? std::distance(metallicRoughnessTexturesOrderIndex.begin(), std::ranges::find(metallicRoughnessTexturesOrderIndex, model.textures[mat.pbr_metallic_roughness.metallic_roughness_texture.index].source)) : -1),
+                    metallicRoughnessLayer,
                     mat.pbr_metallic_roughness.metallic_roughness_texture.tex_coord,
                     Vec3p(glm::make_vec3(mat.emissive_factor)),
-                    (mat.normal_texture.index != -1 ? std::distance(normalTexturesOrderIndex.begin(), std::ranges::find(normalTexturesOrderIndex, model.textures[mat.normal_texture.index].source)) : -1),
+                    normalLayer,
                     mat.normal_texture.tex_coord,
-                    (mat.emissive_texture.index != -1 ? std::distance(emissiveTexturesOrderIndex.begin(), std::ranges::find(emissiveTexturesOrderIndex, model.textures[mat.emissive_texture.index].source)) : -1),
+                    emissiveLayer,
                     mat.emissive_texture.tex_coord,
                     static_cast<f32>(mat.alpha_cutoff)
                 );
