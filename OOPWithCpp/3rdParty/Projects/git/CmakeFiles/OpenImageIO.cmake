@@ -61,6 +61,9 @@ function(add_openimageio_variant arch simd)
         INSTALL_BYPRODUCTS "${main}" "${util}" "${link_file}"
     )
 
+    ExternalProject_Add_StepDependencies(${target}_build install
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/OpenImageIOLink.cmake")
+
     add_library(${target} INTERFACE)
     add_dependencies(${target} ${target}_build)
     target_include_directories(${target} SYSTEM INTERFACE "${prefix}/include" "${deps}/dist/include")
